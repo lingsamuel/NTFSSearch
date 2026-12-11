@@ -1,8 +1,14 @@
-use crate::localization::{error as localized_error, text};
+use crate::localization::{error as localized_error, format as localized_format, text};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
     ffi::OsString,
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    fs,
+    mem::size_of,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
     ptr,
 };
@@ -10,7 +16,12 @@ use tauri::{async_runtime::channel, WebviewWindow};
 use windows::{
     core::{Result, HRESULT, PCWSTR},
     Win32::{
-        Foundation::{ERROR_CANCELLED, HWND},
+        Foundation::{ERROR_CANCELLED, HANDLE, HWND},
+        Storage::FileSystem::{
+            FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+            VOLUME_NAME_GUID,
+        },
         System::{
             Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
             Ole::{OleInitialize, OleUninitialize},
@@ -85,11 +96,63 @@ pub(crate) fn decode_path(key: &str) -> std::result::Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 先退出 WebView 的 IPC 回调，再在窗口 STA 上调用 Shell 并等待操作结果。
+/// 通过同一只句柄取得卷 GUID 和完整 NTFS 文件引用号。重解析点操作的是链接本身。
+pub(crate) fn file_identity(path: &Path) -> Option<String> {
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()?;
+    let handle = HANDLE(file.as_raw_handle());
+    let mut info = FILE_ID_INFO::default();
+    let mut name = vec![0u16; 512];
+    let mut length;
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+        .ok()?;
+        length = GetFinalPathNameByHandleW(handle, &mut name, VOLUME_NAME_GUID) as usize;
+        if length >= name.len() {
+            name.resize(length + 1, 0);
+            length = GetFinalPathNameByHandleW(handle, &mut name, VOLUME_NAME_GUID) as usize;
+        }
+    }
+    let name = name.get(..length)?;
+    let end = name.iter().position(|&unit| unit == b'}' as u16)?;
+    let volume = String::from_utf16(&name[..=end]).ok()?;
+    let reference = u64::from_le_bytes(info.FileId.Identifier[..8].try_into().ok()?);
+    Some(format!("{volume}\\|{reference:016X}"))
+}
+
+/// 与搜索结果的目标键对应。整组选区均核对成功后才可提交 Shell 操作。
+pub(crate) fn verified_paths(keys: &[String]) -> std::result::Result<Vec<PathBuf>, String> {
+    keys.iter()
+        .map(|key| {
+            let (identity, encoded) = key
+                .rsplit_once('|')
+                .ok_or_else(|| text("native.filePath.invalidKey"))?;
+            let path = decode_path(encoded)?;
+            if !file_identity(&path).is_some_and(|actual| actual.eq_ignore_ascii_case(identity)) {
+                return Err(localized_format(
+                    "native.filePath.changed",
+                    &[("path", &path.to_string_lossy())],
+                ));
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
+/// 在窗口 STA 上核对排队期间可能变化的目标，再进入 Shell 的消息循环。
 pub(crate) async fn on_window_thread<T: Send + 'static>(
     window: WebviewWindow,
+    keys: Vec<String>,
     error_key: &'static str,
-    action: impl FnOnce(HWND) -> Result<T> + Send + 'static,
+    action: impl FnOnce(HWND, &[PathBuf]) -> Result<T> + Send + 'static,
 ) -> std::result::Result<T, String> {
     let (completion, mut result) = channel(1);
     let owner = window.clone();
@@ -99,8 +162,9 @@ pub(crate) async fn on_window_thread<T: Send + 'static>(
                 .hwnd()
                 .map_err(|error| localized_error(error_key, error))
                 .and_then(|hwnd| {
+                    let paths = verified_paths(&keys)?;
                     OleApartment::enter()
-                        .and_then(|_ole| action(hwnd))
+                        .and_then(|_ole| action(hwnd, &paths))
                         .map_err(|error| localized_error(error_key, error))
                 });
             let _ = completion.try_send(response);

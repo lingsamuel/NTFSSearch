@@ -9,6 +9,7 @@ public sealed class LiveVolumeIndex
             && RootPath == other.RootPath && Name.Span.SequenceEqual(other.Name.Span);
     }
     internal DirectoryGraph DirectoryGraph { get; private set; }
+    private static readonly DirectoryNode DeletedDirectory = new(0, ReadOnlyMemory<char>.Empty, Deleted: true);
     private DirectoryAncestryFilter? ancestryFilter;
     private SearchIndex[] layers;
     public IReadOnlyList<SearchIndex> Layers => Array.AsReadOnly(Volatile.Read(ref layers));
@@ -18,8 +19,16 @@ public sealed class LiveVolumeIndex
     public LiveVolumeIndex(SearchIndex baseIndex, JournalPosition? position = null, CancellationToken cancellationToken = default)
     {
         if (!baseIndex.HasIdentity) throw new ArgumentException("实时索引要求包含完整文件身份的基线。", nameof(baseIndex));
-        layers = [baseIndex]; Position = position;
-        DirectoryGraph = DirectoryGraph.Create(baseIndex, cancellationToken);
+        Position = position;
+        DirectoryGraph = DirectoryGraph.Create(baseIndex, cancellationToken, out var stale);
+        if (stale is not null)
+        {
+            // 即使 USN 返回的状态和第二遍目录行相同，也要修复第一遍留下的整条旧路径。
+            ancestryFilter = new();
+            var paths = UpdateDirectoryPaths(baseIndex, DirectoryGraph, stale, new(), cancellationToken, out _);
+            baseIndex = baseIndex.WithView(baseIndex.HiddenRows, paths, cancellationToken);
+        }
+        layers = [baseIndex];
     }
 
     public bool Apply(CommittedChange change, CancellationToken token = default)
@@ -82,7 +91,7 @@ public sealed class LiveVolumeIndex
         foreach (ulong reference in replaced)
             if (graph.ContainsKey(reference))
             {
-                graph = graph.SetItem(reference, new(0, ReadOnlyMemory<char>.Empty, Deleted: true)); changedDirectories.Add(reference);
+                graph = graph.SetItem(reference, DeletedDirectory); changedDirectories.Add(reference);
             }
         foreach (var file in changedFiles)
         {
@@ -92,7 +101,7 @@ public sealed class LiveVolumeIndex
                 && existing.RootPath is null;
             if (!file.IsDirectory && !deletedDirectory) continue;
             var node = file.Links.Count == 0
-                ? new DirectoryNode(0, ReadOnlyMemory<char>.Empty, Deleted: true)
+                ? DeletedDirectory
                 : new DirectoryNode(file.Links[0].ParentReference, file.Links[0].Name.AsMemory());
             if (!graph.TryGetValue(file.FileReference, out var previous) || !previous.SameValue(node))
             {
@@ -101,7 +110,7 @@ public sealed class LiveVolumeIndex
         }
         foreach (var file in changedFiles)
             foreach (var link in file.Links)
-                if (!graph.ContainsKey(link.ParentReference))
+                if (!changedDirectories.Contains(link.ParentReference) && !graph.ContainsKey(link.ParentReference))
                     graph = graph.SetItem(link.ParentReference, new(0, ReadOnlyMemory<char>.Empty, Normalize(link.ParentPath)));
         changedDirectories.RemoveWhere(reference => !DirectoryGraph.ContainsKey(reference));
         if (changedDirectories.Count > 0)
@@ -110,17 +119,17 @@ public sealed class LiveVolumeIndex
             ancestryFilter.Reset();
         }
         var resolved = new Dictionary<ulong, string?>();
-        string? Resolve(ulong reference) => ResolveDirectory(reference, graph, resolved, token);
         var next = new List<SearchIndex>();
         foreach (var layer in layers)
         {
             token.ThrowIfCancellationRequested();
             ulong[]? hidden = layer.HiddenRows; bool ownsHidden = false;
-            void Hide(int id)
+            bool Hide(int id)
             {
-                if (hidden is not null && (hidden[id / 64] & (1UL << (id % 64))) != 0) return;
+                if (hidden is not null && (hidden[id / 64] & (1UL << (id % 64))) != 0) return false;
                 if (!ownsHidden) { hidden = hidden is null ? new ulong[(int)(((long)layer.Count + 63) / 64)] : (ulong[])hidden.Clone(); ownsHidden = true; }
                 hidden![id / 64] |= 1UL << (id % 64);
+                return true;
             }
             foreach (var file in changedFiles)
                 foreach (int id in layer.FindFileRows(file.FileReference)) Hide(id);
@@ -129,25 +138,18 @@ public sealed class LiveVolumeIndex
             string[] directories = layer.Directories;
             if (changedDirectories.Count > 0)
             {
-                bool[]? deleted = null;
-                for (int d = 0; d < directories.Length; d++)
-                {
-                    if ((d & 65535) == 0) token.ThrowIfCancellationRequested();
-                    // 两遍扫描和硬链接补采可能保存混合历史路径，必须按旧图中的祖先身份判断，不能靠路径前缀。
-                    if (!ancestryFilter!.Contains(layer.DirectoryReferences![d], DirectoryGraph, changedDirectories, token)) continue;
-                    string? path = Resolve(layer.DirectoryReferences![d]);
-                    if (path is null) { deleted ??= new bool[directories.Length]; deleted[d] = true; }
-                    else if (path != directories[d])
-                    {
-                        if (ReferenceEquals(directories, layer.Directories)) directories = (string[])directories.Clone();
-                        directories[d] = path;
-                    }
-                }
+                directories = UpdateDirectoryPaths(layer, graph, changedDirectories, resolved, token, out var deleted);
                 if (deleted is not null)
                     for (int id = 0; id < layer.Count; id++)
                     {
                         if ((id & 65535) == 0) token.ThrowIfCancellationRequested();
-                        if (deleted[layer.Records[id].Directory]) Hide(id);
+                        ref readonly var row = ref layer.Records[id];
+                        // 已显式移出的目录旧行先前已隐藏。这里只回收因祖先删除而第一次隐藏的目录。
+                        if (!deleted[row.Directory]) continue;
+                        bool newlyHidden = Hide(id);
+                        if (!newlyHidden || !row.IsDirectory) continue;
+                        ulong reference = layer.FileReferences![id];
+                        if (graph.Overrides.ContainsKey(reference)) graph = graph.SetItem(reference, DeletedDirectory);
                     }
             }
             next.Add(ownsHidden || !ReferenceEquals(directories, layer.Directories) ? layer.WithView(hidden, directories, token) : layer);
@@ -158,7 +160,7 @@ public sealed class LiveVolumeIndex
             foreach (var link in file.Links)
             {
                 token.ThrowIfCancellationRequested();
-                string? parent = Resolve(link.ParentReference);
+                string? parent = ResolveDirectory(link.ParentReference, graph, resolved, token);
                 if (parent is null) continue;
                 builder.Add(parent, link.Name, file.Size, file.ModifiedUtcTicks, file.IsDirectory, file.FileReference, link.ParentReference, file.CreatedUtcTicks);
                 added++;
@@ -209,6 +211,32 @@ public sealed class LiveVolumeIndex
             remaining.RemoveAt(found);
         }
         return true;
+    }
+
+    // 初扫校正和实时移动共用同一规则。按旧图中的祖先身份找出受影响的槽，再按最终关系解析。
+    private string[] UpdateDirectoryPaths(SearchIndex layer, DirectoryGraph graph, HashSet<ulong> changed,
+        Dictionary<ulong, string?> resolved, CancellationToken token, out bool[]? deleted)
+    {
+        deleted = null;
+        var paths = layer.Directories;
+        for (int d = 0; d < paths.Length; d++)
+        {
+            if ((d & 4095) == 0) token.ThrowIfCancellationRequested();
+            ulong reference = layer.DirectoryReferences![d];
+            if (!ancestryFilter!.Contains(reference, DirectoryGraph, changed, token)) continue;
+            string? path = ResolveDirectory(reference, graph, resolved, token);
+            if (path is null)
+            {
+                deleted ??= new bool[paths.Length];
+                deleted[d] = true;
+            }
+            else if (path != paths[d])
+            {
+                if (ReferenceEquals(paths, layer.Directories)) paths = (string[])paths.Clone();
+                paths[d] = path;
+            }
+        }
+        return paths;
     }
 
     private static string? ResolveDirectory(ulong reference, DirectoryGraph graph,

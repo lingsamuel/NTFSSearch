@@ -1,17 +1,11 @@
 import { shallowReactive } from 'vue'
-import { sendRequest, type SearchRow } from './desktop'
+import { sendRequest } from './desktop'
 
 const batchSize = 16
 const cacheSize = 512
 const icons = shallowReactive(new Map<string, string | null>())
 let visibleExtensions = new Set<string>()
 let pending: string[] | undefined
-
-export function fileExtension(row: SearchRow) {
-  if (row.isDirectory) return
-  const dot = row.name.lastIndexOf('.')
-  if (dot >= 0 && dot < row.name.length - 1) return row.name.slice(dot).toLowerCase()
-}
 
 export function fileTypeIcon(extension: string | undefined) {
   return extension ? icons.get(extension) : undefined

@@ -1,4 +1,4 @@
-use crate::shell_files::{decode_path, on_window_thread, ItemIdList};
+use crate::shell_files::{on_window_thread, ItemIdList};
 use std::{
     mem::{size_of, ManuallyDrop},
     path::PathBuf,
@@ -28,16 +28,15 @@ pub(crate) async fn copy_files(
     if keys.is_empty() {
         return Ok(());
     }
-    let paths = keys
-        .iter()
-        .map(|key| decode_path(key))
-        .collect::<Result<Vec<_>, _>>()?;
     let error_key = if cut {
         "native.clipboard.cutFailed"
     } else {
         "native.clipboard.copyFailed"
     };
-    on_window_thread(window, error_key, move |hwnd| copy_paths(hwnd, &paths, cut)).await
+    on_window_thread(window, keys, error_key, move |hwnd, paths| {
+        copy_paths(hwnd, paths, cut)
+    })
+    .await
 }
 
 fn copy_paths(hwnd: HWND, paths: &[PathBuf], cut: bool) -> WinResult<()> {

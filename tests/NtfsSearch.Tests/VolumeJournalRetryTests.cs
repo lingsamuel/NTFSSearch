@@ -8,6 +8,34 @@ namespace NtfsSearch.Tests;
 public class VolumeJournalRetryTests
 {
     [Fact]
+    public void PersistentReadFailureReturnsToVolumeRecovery()
+    {
+        int attempts = 0;
+        using var safety = new CancellationTokenSource();
+        Assert.Throws<Win32Exception>(() => VolumeJournalService.ReadCurrentWithRetry<int>(() =>
+        {
+            attempts++;
+            throw new Win32Exception(32);
+        }, safety.Token, delay: (_, _) => { if (attempts == 20) safety.Cancel(); }));
+        Assert.InRange(attempts, 2, 19);
+    }
+
+    [Fact]
+    public void InvalidArgumentsAndJournalGapsAreNotRetriedByTheResolver()
+    {
+        int attempts = 0;
+        var position = new JournalPosition(1, 0);
+        var resolver = new JournalChangeResolver(Path.GetTempPath(), _ => VolumeJournalService.ReadCurrentWithRetry<IndexedFileState>(
+            () => { attempts++; throw new Win32Exception(87); }, default, delay: (_, _) => throw new InvalidOperationException()));
+        var batch = new JournalBatch(position, new(1, 1), [new(10, 5, 0, 0x100, 0, "created")]);
+        Assert.Throws<Win32Exception>(() => resolver.Resolve(batch, position));
+        Assert.Equal(1, attempts);
+        resolver = new JournalChangeResolver(Path.GetTempPath(), _ => { attempts++; throw new JournalInvalidatedException("gap"); });
+        Assert.Throws<JournalInvalidatedException>(() => resolver.Resolve(batch, position));
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
     public void FileStateSharingFailureRetainsBatchAndRetriesWithoutAdvancingCursor()
     {
         var durable = new JournalPosition(1, 0);

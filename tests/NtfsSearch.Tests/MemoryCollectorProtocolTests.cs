@@ -7,6 +7,64 @@ namespace NtfsSearch.Tests;
 public sealed class MemoryCollectorProtocolTests
 {
     [Fact]
+    public async Task SplitJournalKeepsMovedSubtreeWhenOldParentIsDeleted()
+    {
+        var builder = new IndexBuilder();
+        builder.Add(@"C:\", "old", isDirectory: true, fileReference: 10, parentReference: 5);
+        builder.Add(@"C:\old\", "nested", isDirectory: true, fileReference: 11, parentReference: 10);
+        builder.Add(@"C:\old\nested\", "report.txt", 42, fileReference: 12, parentReference: 11);
+        var start = new JournalPosition(1, 0);
+        var end = new JournalPosition(1, 1000);
+        var live = new LiveVolumeIndex(builder.Build(), start);
+        var resolver = new JournalChangeResolver(Path.GetTempPath(), id => id == 11
+            ? new(id, true, [new(5, @"C:\", "escaped")]) : new(id, false, []), null);
+        var records = new List<JournalRecord> { new(10, 5, 0, 0x8000, 16, "old") };
+        for (int i = 1; i <= 511; i++)
+            records.Add(new((ulong)(100 + i), 5, i, 0x200, 0, "temp"));
+        records.AddRange([new(11, 10, 512, 0x1000, 16, "nested"), new(11, 5, 513, 0x2000, 16, "escaped"),
+            new(10, 5, 514, 0x200, 16, "old")]);
+        var transaction = resolver.Resolve(new(start, end, records), start);
+        using var pipe = new MemoryStream();
+        var sender = new CollectorFrameWriter(pipe);
+        long sequence = 0;
+        foreach (var part in VolumeJournalService.SplitResolved(transaction, resolver, 'C', default))
+            await sender.WriteAsync(CollectorFrameKind.Changes, ChangeLogStore.Encode(new(++sequence, part)), default);
+        Assert.Equal(2, sequence);
+        pipe.Position = 0;
+        var reader = new CollectorFrameReader(pipe);
+        var frame = await reader.ReadAsync();
+        var change = await CollectorWire.ReadChangeAsync(frame, reader.ReadAsync, start, 0, default);
+        Assert.True(live.Apply(change));
+        Assert.Equal(end, live.Position);
+        Assert.Equal(sequence, live.AppliedSequence);
+        live.CompactIfNeeded();
+        string path = Path.Combine(AppContext.BaseDirectory, $"split-{Guid.NewGuid():N}.ntsnap");
+        try
+        {
+            ExitSnapshotStore.Save(path, [new(new("volume-c", @"C:\", 100, ""), live.Position!, live.Layers)]);
+            var restored = Assert.Single(ExitSnapshotStore.Load(path));
+            Assert.Equal(end, restored.Position);
+            var index = Assert.Single(restored.Layers);
+            Assert.Equal(@"C:\escaped\report.txt", Assert.Single(index.Search("report").Rows).FullPath);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task BrokenContinuationNeverReturnsAPartialTransaction()
+    {
+        var start = new JournalPosition(1, 5);
+        var first = new CollectorFrame(CollectorFrameKind.Changes,
+            ChangeLogStore.Encode(new(1, new(start, start, [new(10, true, [])]))));
+        var gap = new CollectorFrame(CollectorFrameKind.Changes,
+            ChangeLogStore.Encode(new(3, new(start, new(1, 6), []))));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            CollectorWire.ReadChangeAsync(first, _ => ValueTask.FromResult(gap), start, 0, default).AsTask());
+        await Assert.ThrowsAsync<EndOfStreamException>(() =>
+            CollectorWire.ReadChangeAsync(first, new CollectorFrameReader(Stream.Null).ReadAsync, start, 0, default).AsTask());
+    }
+
+    [Fact]
     public async Task ScanRoundTripRetainsNtfsNamesAndHardLinkIdentitiesAcrossFrames()
     {
         using var pipe = new MemoryStream();

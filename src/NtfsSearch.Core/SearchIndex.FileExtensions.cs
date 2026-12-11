@@ -6,8 +6,10 @@ public sealed partial class SearchIndex
 {
     /// <summary>用索引中的名称和父目录判定文件后缀，供选项汇总与查询共用。</summary>
     internal ReadOnlySpan<char> FileExtension(int id, Span<char> scratch)
+        => FileExtension(id, Name(id, scratch));
+
+    internal ReadOnlySpan<char> FileExtension(int id, ReadOnlySpan<char> name)
     {
-        var name = Name(id, scratch);
         var extension = Path.GetExtension(name);
         // Windows Shell 将最后一个点后含普通空格的名称视为无后缀。
         if (extension.IsEmpty || extension.Contains(' ')) return default;

@@ -62,6 +62,7 @@ public sealed partial class SearchIndex
         {
             states[t] = new byte[Directories.Length];
             int slash = terms[t].LastIndexOf('\\');
+            var prefix = terms[t].AsSpan(0, slash + 1);
             suffixes[t] = slash >= 0 ? terms[t][(slash + 1)..] : "";
             for (int d = 0; d < Directories.Length; d++)
             {
@@ -69,7 +70,7 @@ public sealed partial class SearchIndex
                 if ((matchPath || slash >= 0) && Directories[d].Contains(terms[t], StringComparison.OrdinalIgnoreCase))
                     states[t][d] = 1;
                 else if (slash >= 0)
-                    states[t][d] = Directories[d].EndsWith(terms[t][..(slash + 1)], StringComparison.OrdinalIgnoreCase)
+                    states[t][d] = Directories[d].AsSpan().EndsWith(prefix, StringComparison.OrdinalIgnoreCase)
                         ? (byte)2 : (byte)3;
             }
         }

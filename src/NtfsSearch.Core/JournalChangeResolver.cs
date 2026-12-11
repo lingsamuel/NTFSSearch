@@ -29,13 +29,8 @@ public sealed class JournalChangeResolver(string dataDirectory, Func<ulong, Inde
             uint reason = group.Aggregate(0u, (mask, record) => mask | record.Reason);
             if (internalFiles.Contains(group.Key) && !externallyLinkedInternalFiles.Contains(group.Key)
                 && (reason & 0x00013300) == 0) continue;
-            IndexedFileState? current = null;
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                try { current = readState(group.Key); break; }
-                catch (IOException) when (attempt < 2) { token.ThrowIfCancellationRequested(); Thread.Sleep(25); }
-            }
-            if (current is null) throw new IOException("无法读取变化对象的当前状态。");
+            // 由采集端区分短暂占用和日志失效。解析端再次重试会掩盖需要整卷恢复的错误。
+            var current = readState(group.Key);
             bool hasInternal = current.Links.Any(link => IsInternal(link, current.IsDirectory));
             bool wasInternal = internalFiles.Contains(group.Key);
             bool hadExternal = externallyLinkedInternalFiles.Contains(group.Key) || pendingExternalRenames.Contains(group.Key);

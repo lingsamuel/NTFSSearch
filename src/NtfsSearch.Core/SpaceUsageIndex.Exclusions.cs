@@ -65,39 +65,10 @@ internal sealed partial class SpaceUsageIndex
                 if (MatchesFile(index, row, parentId) && name.SequenceEqual(index.Name(row, scratch))) return (index, row);
         }
 
-        // 原路径的文件被替换时，复用索引的名称排序来定位新记录。父路径变更只影响同名条目的顺序。
+        // 身份变化时只看同一父目录的可见行，硬链接仍按选中的路径分别处理。
         foreach (var layer in layers)
-        {
-            var index = layer.Index;
-            if (!index.PrecomputeSort)
-            {
-                // 原文件身份失效时查找同一父目录中的替代文件，避免为排除规则建立全卷名称排序。
-                for (int row = 0; row < index.Count; row++)
-                {
-                    if ((row & 4095) == 0) token.ThrowIfCancellationRequested();
-                    if (MatchesFile(index, row, parentId) && name.SequenceEqual(index.Name(row, scratch))) return (index, row);
-                }
-                continue;
-            }
-            var order = index.SortOrder(SortField.Name, token);
-            int low = 0, high = order.Count;
-            while (low < high)
-            {
-                int middle = low + (high - low) / 2;
-                if (index.Name(order[middle], scratch).CompareTo(name, StringComparison.OrdinalIgnoreCase) < 0)
-                    low = middle + 1;
-                else
-                    high = middle;
-            }
-            for (int position = low; position < order.Count; position++)
-            {
-                if ((position & 255) == 0) token.ThrowIfCancellationRequested();
-                int row = order[position];
-                var candidate = index.Name(row, scratch);
-                if (!candidate.Equals(name, StringComparison.OrdinalIgnoreCase)) break;
-                if (candidate.SequenceEqual(name) && MatchesFile(index, row, parentId)) return (index, row);
-            }
-        }
+            foreach (int row in layer.VisibleFiles(parentId, token))
+                if (name.SequenceEqual(layer.Index.Name(row, scratch))) return (layer.Index, row);
         return null;
     }
 

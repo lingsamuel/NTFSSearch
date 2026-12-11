@@ -150,7 +150,7 @@
     "native.clipboard.copyFailed": "无法复制所选文件：{error}",
     "native.clipboard.cutFailed": "无法剪切所选文件：{error}",
     "native.fileOperation.unavailable": "无法启动 Windows 文件操作。",
-    "native.drag.path": "无法拖出 {path}：{error}",
+    "native.filePath.changed": "目标已变化或无法确认身份，请重新选择后再试。{path}",
     "native.drag.sourceChanged": "文件已复制。源文件发生变化或无法确认身份，未清理源端。",
     "native.drag.sourceCleanupError": "文件已复制，无法清理源端：{error}",
     "native.drag.sourceCleanupIncomplete": "文件已复制。源端清理未完成。",

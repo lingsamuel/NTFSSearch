@@ -45,6 +45,7 @@ public sealed record SearchRow(int Id, string Name, string FullPath, long? Size,
 public sealed record SearchResult(long TotalCount, IReadOnlyList<SearchRow> Rows, TimeSpan Elapsed)
 {
     public int VolumesReady { get; init; }
+    internal List<(string? VolumeName, ulong? FileReference, string Extension)>? DesktopRows { get; init; }
     internal List<DirectorySearchRow>? DirectoryRows { get; init; }
     internal bool DirectorySortPending { get; init; }
     internal bool DirectorySortFailed { get; init; }

@@ -205,7 +205,8 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
             Offer(new(child, null, 0), child.Usage.Bytes - (filter?.Totals.GetValueOrDefault(child.Id).Bytes ?? 0));
         }
         foreach (var layer in layers)
-            layer.OfferFiles(folder.Id, Offer, token);
+            foreach (int id in layer.VisibleFiles(folder.Id, token))
+                if (layer.Index.HasNonzeroSize(id)) Offer(new(null, layer.Index, id), layer.Index.Size(id));
 
         Int128 remainder = total.Bytes;
         long otherCount = count - biggest.Count;
@@ -334,8 +335,19 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
 
         internal Layer WithView(SearchIndex index) => Index == index ? this : new(index, files);
 
-        internal void OfferFiles(ulong directory, Action<Candidate, Int128> offer, CancellationToken token)
-            => files!.OfferFiles(Index, directory, offer, token);
+        // 排除项和树图共用父目录分组。只有展示树图时才跳过零字节和大小未知的文件。
+        internal IEnumerable<int> VisibleFiles(ulong directory, CancellationToken token)
+        {
+            foreach (var slot in files!.Slots(directory))
+            {
+                for (int i = 0; i < slot.Count; i++)
+                {
+                    if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+                    int id = slot[i];
+                    if (Index.IsVisible(id)) yield return id;
+                }
+            }
+        }
     }
 
     private sealed class ChildFiles
@@ -352,7 +364,7 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
             {
                 if ((id & 65535) == 0) token.ThrowIfCancellationRequested();
                 ref readonly var row = ref index.Records[id];
-                if (index.HasNonzeroSize(id)) offsets[row.Directory + 1]++;
+                if (!row.IsDirectory) offsets[row.Directory + 1]++;
             }
             for (int slot = 0; slot < index.Directories.Length; slot++)
             {
@@ -376,26 +388,18 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
             {
                 if ((id & 65535) == 0) token.ThrowIfCancellationRequested();
                 ref readonly var row = ref index.Records[id];
-                if (index.HasNonzeroSize(id)) rows[position[row.Directory]++] = id;
+                if (!row.IsDirectory) rows[position[row.Directory]++] = id;
             }
         }
 
-        internal void OfferFiles(SearchIndex index, ulong directory, Action<Candidate, Int128> offer, CancellationToken token)
+        internal IEnumerable<ArraySegment<int>> Slots(ulong directory)
         {
-            if (!firstSlot.TryGetValue(directory, out int first)) return;
-            OfferSlot(first);
+            if (!firstSlot.TryGetValue(directory, out int first)) yield break;
+            yield return Range(first);
             if (otherSlots.TryGetValue(directory, out var slots))
-                foreach (int slot in slots) OfferSlot(slot);
+                foreach (int slot in slots) yield return Range(slot);
 
-            void OfferSlot(int slot)
-            {
-                for (int i = offsets[slot]; i < offsets[slot + 1]; i++)
-                {
-                    if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
-                    int id = rows[i];
-                    if (index.IsVisible(id)) offer(new(null, index, id), index.Size(id));
-                }
-            }
+            ArraySegment<int> Range(int slot) => new(rows, offsets[slot], offsets[slot + 1] - offsets[slot]);
         }
     }
 }

@@ -5,6 +5,64 @@ namespace NtfsSearch.Tests;
 
 public class SearchTests
 {
+    [Fact]
+    public void DesktopMetadataFollowsTheSelectedPathAcrossVolumesAndRefreshes()
+    {
+        const ulong reference = 0xF001000000000012;
+        var catalog = new SearchCatalog();
+        var first = new IndexBuilder();
+        first.Add(@"C:\", "shared.TXT", 7, fileReference: reference, parentReference: 5);
+        first.Add(@"C:\", "shared.ab cd", 7, fileReference: reference, parentReference: 5);
+        var second = new IndexBuilder();
+        second.Add(@"D:\", "shared.TXT", 7, fileReference: reference, parentReference: 5);
+        catalog.PublishLayers("C", [first.Build()], null, "volume-c");
+        catalog.PublishLayers("D", [second.Build()], null, "volume-d");
+        SearchResult Page() => catalog.SearchDesktop("", SortField.Path, false, true, 0, 10, default, includeDirectorySizes: false);
+        var original = Page();
+        var replacement = new IndexBuilder();
+        replacement.Add(@"C:\", "shared.TXT", isDirectory: true, fileReference: 42, parentReference: 5);
+        catalog.PublishLayers("C", [replacement.Build()], null, "replacement-c");
+        Assert.Equal(new[] { @"C:\shared.ab cd", @"C:\shared.TXT", @"D:\shared.TXT" }, original.Rows.Select(r => r.FullPath));
+        Assert.Equal(("volume-c", reference, ""), original.DesktopRows![0]);
+        Assert.Equal(("volume-c", reference, ".txt"), original.DesktopRows[1]);
+        Assert.Equal(("volume-d", reference, ".txt"), original.DesktopRows[2]);
+        Assert.Equal(("replacement-c", 42UL, ""), Page().DesktopRows![0]);
+    }
+
+    [Fact]
+    public void PathPrefixDoesNotAllocateAStringPerDirectory()
+    {
+        var builder = new IndexBuilder(10_000, false, precomputeSort: false);
+        for (int i = 0; i < 10_000; i++) builder.Add($@"C:\dir{i}\", "report.txt");
+        var index = builder.Build();
+        const string query = @"dir9001\report";
+        index.Search(query, limit: 0);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var result = index.Search(query, limit: 0);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(1, result.TotalCount);
+        // 保留目录状态字节和少量查询工作区，避免把路径前缀复制一万遍。
+        Assert.True(bytes < 100_000, $"路径查询分配了 {bytes:N0} 字节");
+    }
+
+    [Fact]
+    public void UnregisteredSuffixesDoNotAccumulateDuringCollection()
+    {
+        var builder = new IndexBuilder(10_002, false, precomputeSort: false);
+        for (int i = 0; i < 10_000; i++) builder.Add(@"C:\", $"pkg.{i:x8}");
+        builder.Add(@"C:\", "readme");
+        builder.Add(@"C:\", "report.TXT");
+        var catalog = new SearchCatalog();
+        catalog.Publish("C", builder.Build());
+        string[] registered = [".txt", ".dll"];
+        catalog.GetFileExtensions(default, registered);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var result = catalog.GetFileExtensions(default, registered);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(new[] { "", ".txt" }, result);
+        Assert.True(bytes < 100_000, $"后缀汇总分配了 {bytes:N0} 字节");
+    }
+
     private static SearchIndex Sample()
     {
         var b = new IndexBuilder();

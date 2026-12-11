@@ -4,6 +4,8 @@ namespace NtfsSearch.Core;
 internal sealed class PublishedSearchVolume(string id, SearchIndex[] layers)
 {
     internal string Id { get; } = id;
+    // 目录键还包含挂载点。文件操作须保留采集时的原始卷 GUID，避免盘符更换后选错对象。
+    internal string? VolumeName { get; init; }
     internal IReadOnlyList<SearchIndex> Layers { get; } = layers;
     internal bool SupportsDirectorySizes { get; } = layers.Any(index => index.Count != 0) && layers.All(index => index.HasIdentity);
     internal volatile DirectorySizeOrder[]? DirectorySizes;

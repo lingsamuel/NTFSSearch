@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { fileMenuActions, type FileAction, type SearchRow, type SortField } from './desktop'
-import { fileExtension, fileTypeIcon, setVisibleFileTypes } from './file-type-icons'
+import { fileTypeIcon, setVisibleFileTypes } from './file-type-icons'
 import { t } from './localization'
 
 const props = defineProps<{
@@ -38,9 +38,9 @@ const columnWidths = shallowRef<number[]>()
 const columnDrag = shallowRef<{ index: number; pointer: number; startX: number; widths: number[] }>()
 const selected = shallowRef(new Set<string>())
 const activeKey = ref<string | null>(null)
-const activeIndex = computed(() => props.rows.findIndex(row => row.key === activeKey.value))
+const activeIndex = computed(() => props.rows.findIndex(row => targetKey(row) === activeKey.value))
 const singleSelection = computed(() => selected.value.size === 1
-  ? props.rows.find(row => selected.value.has(row.key))
+  ? props.rows.find(row => selected.value.has(targetKey(row)))
   : undefined)
 const editingName = ref<{ row: SearchRow; name: string; submitting: boolean }>()
 const selectionBox = shallowRef<{ left: number; top: number; width: number; height: number }>()
@@ -58,13 +58,18 @@ let resultDrag: {
 } | undefined
 let scrollFrame = 0
 let suppressDragClick = false
-const rowExtensions = computed(() => props.rows.map(fileExtension))
+const rowExtensions = computed(() => props.rows.map(row => row.extension || undefined))
 const rowParts = computed(() => props.rows.map(row => ({
   name: textParts(row.name, row.matchRanges, row.fullPath.length - row.name.length),
   path: textParts(row.fullPath, row.matchRanges, 0),
 })))
 const visibleRows = new Set<HTMLTableRowElement>()
 let iconObserver: IntersectionObserver | undefined
+
+// 卷和 FRN 识别同路径替换，路径区分同一文件的不同硬链接。桌面壳在操作前再次核对该键。
+function targetKey(row: SearchRow) {
+  return row.identity + '|' + row.key
+}
 
 function textParts(value: string, ranges: number[], offset: number) {
   const parts: { text: string; matched: boolean }[] = []
@@ -151,16 +156,16 @@ function focusSelection() {
 function choose(index: number, range = false) {
   const row = props.rows[index]
   if (!row) return
-  selectRow(row.key, range)
+  selectRow(targetKey(row), range)
   grid.value?.tBodies[0]?.rows[index]?.scrollIntoView({ block: 'nearest' })
 }
 
 function selectRow(key: string, range = false, toggle = false) {
   activeKey.value = key
-  const anchor = range ? props.rows.findIndex(row => row.key === selectionAnchor) : -1
+  const anchor = range ? props.rows.findIndex(row => targetKey(row) === selectionAnchor) : -1
   if (anchor >= 0) {
     const index = activeIndex.value
-    selected.value = new Set(props.rows.slice(Math.min(anchor, index), Math.max(anchor, index) + 1).map(row => row.key))
+    selected.value = new Set(props.rows.slice(Math.min(anchor, index), Math.max(anchor, index) + 1).map(targetKey))
     return
   }
   selectionAnchor = key
@@ -171,7 +176,7 @@ function selectRow(key: string, range = false, toggle = false) {
 }
 
 function clickRow(event: MouseEvent, row: SearchRow) {
-  selectRow(row.key, event.shiftKey, event.ctrlKey)
+  selectRow(targetKey(row), event.shiftKey, event.ctrlKey)
   grid.value?.focus({ preventScroll: true })
 }
 
@@ -197,7 +202,7 @@ function startResultDrag(event: PointerEvent) {
     pointer: event.pointerId, startX: event.clientX, startY: event.clientY,
     contentX: event.clientX - rect.left + area.scrollLeft,
     contentY: event.clientY - rect.top + area.scrollTop,
-    rowKey: row?.key, previous: selected.value, x: event.clientX, y: event.clientY,
+    rowKey: row && targetKey(row), previous: selected.value, x: event.clientX, y: event.clientY,
   }
 }
 
@@ -214,7 +219,7 @@ function moveResultDrag(event: PointerEvent) {
     grid.value?.focus({ preventScroll: true })
     if (drag.rowKey !== undefined) {
       resultDrag = undefined
-      if (!props.rows.some(row => row.key === drag.rowKey)) return
+      if (!props.rows.some(row => targetKey(row) === drag.rowKey)) return
       if (!selected.value.has(drag.rowKey)) selectRow(drag.rowKey)
       emit('drag', selectedKeys())
       return
@@ -255,7 +260,7 @@ function updateSelectionBox() {
     if (bounds.bottom >= viewport.top + top && bounds.top <= viewport.top + bottom
       && bounds.right >= viewport.left + left && bounds.left <= viewport.left + right) {
       const item = props.rows[row.sectionRowIndex]
-      if (item) keys.add(item.key)
+      if (item) keys.add(targetKey(item))
     }
   }
   selected.value = keys
@@ -288,7 +293,7 @@ function finishResultDrag(cancelled: boolean) {
   autoScrollSelection(0)
   if (area?.hasPointerCapture(drag.pointer)) area.releasePointerCapture(drag.pointer)
   if (cancelled) {
-    selected.value = new Set(props.rows.filter(row => drag.previous.has(row.key)).map(row => row.key))
+    selected.value = new Set(props.rows.filter(row => drag.previous.has(targetKey(row))).map(targetKey))
     return
   }
   // 框选的起止方向决定后续键盘操作使用哪一端。
@@ -310,13 +315,13 @@ function blockDragClick(event: MouseEvent) {
 }
 
 function runAction(type: FileAction, key: string | null) {
-  const row = props.rows.find(row => row.key === key)
+  const row = props.rows.find(row => targetKey(row) === key)
   if (row && !props.pending) emit('action', type, row)
   finishMenuAction()
 }
 
 function selectedKeys() {
-  return props.rows.filter(row => selected.value.has(row.key)).map(row => row.key)
+  return props.rows.filter(row => selected.value.has(targetKey(row))).map(targetKey)
 }
 
 function runDelete(permanent: boolean) {
@@ -341,10 +346,10 @@ async function startRename() {
   if (!row || props.pending || editingName.value) return
   editingName.value = { row, name: row.name, submitting: false }
   await nextTick()
-  const extension = row.isDirectory ? -1 : row.name.lastIndexOf('.')
+  const stemLength = row.name.length - row.extension.length
   const input = renameEditor()
   input?.focus({ preventScroll: true })
-  input?.setSelectionRange(0, extension > 0 ? extension : row.name.length)
+  input?.setSelectionRange(0, stemLength || row.name.length)
 }
 
 function finishRename(focusGrid: boolean) {
@@ -366,7 +371,7 @@ async function handleRenameKey(event: KeyboardEvent) {
     }
     if (!editing.name) return
     editing.submitting = true
-    const renamed = await props.renameFile(editing.row.key, editing.name)
+    const renamed = await props.renameFile(targetKey(editing.row), editing.name)
     if (editingName.value !== editing) return
     if (renamed) finishRename(true)
     else {
@@ -386,14 +391,14 @@ function finishMenuAction() {
 
 async function openMenu(row: SearchRow, x: number, y: number) {
   if (props.pending) return
-  if (selected.value.has(row.key)) activeKey.value = row.key
-  else selectRow(row.key)
-  menu.value = { key: row.key, left: x, top: y }
+  if (selected.value.has(targetKey(row))) activeKey.value = targetKey(row)
+  else selectRow(targetKey(row))
+  menu.value = { key: targetKey(row), left: x, top: y }
   await nextTick()
   const element = menuElement.value
   if (!element || !menu.value) return
   menu.value = {
-    key: row.key,
+    key: targetKey(row),
     left: Math.max(4, Math.min(x, window.innerWidth - element.offsetWidth - 4)),
     top: Math.max(4, Math.min(y, window.innerHeight - element.offsetHeight - 4)),
   }
@@ -445,8 +450,8 @@ function handleGridKey(event: KeyboardEvent) {
     case 'a':
     case 'A':
       if (!event.ctrlKey) return
-      selected.value = new Set(props.rows.map(row => row.key))
-      if (activeKey.value === null) activeKey.value = selectionAnchor = props.rows[0].key
+      selected.value = new Set(props.rows.map(targetKey))
+      if (activeKey.value === null) activeKey.value = selectionAnchor = targetKey(props.rows[0])
       break
     case 'c':
     case 'C':
@@ -482,11 +487,12 @@ watch(visibleColumns, () => {
   columnWidths.value = undefined
 })
 watch(() => props.rows, rows => {
-  const keys = new Set(rows.map(row => row.key))
+  const keys = new Set(rows.map(targetKey))
+  if (menu.value && !keys.has(menu.value.key)) closeMenu()
   selected.value = new Set([...selected.value].filter(key => keys.has(key)))
   if (activeKey.value !== null && !keys.has(activeKey.value)) activeKey.value = selected.value.values().next().value ?? null
   if (selectionAnchor !== null && !keys.has(selectionAnchor)) selectionAnchor = null
-  if (editingName.value && !keys.has(editingName.value.row.key))
+  if (editingName.value && !keys.has(targetKey(editingName.value.row)))
     finishRename(document.activeElement === renameEditor())
 })
 watch(rowExtensions, observeFileTypes, { flush: 'post' })
@@ -538,12 +544,12 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(row, index) in rows" :id="'result-' + index" :key="row.key" :aria-selected="selected.has(row.key)"
+          <tr v-for="(row, index) in rows" :id="'result-' + index" :key="targetKey(row)" :aria-selected="selected.has(targetKey(row))"
             :data-file-extension="rowExtensions[index]"
-            @click="clickRow($event, row)" @dblclick="runAction('open', row.key)"
+            @click="clickRow($event, row)" @dblclick="runAction('open', targetKey(row))"
             @contextmenu.prevent="openMenu(row, $event.clientX, $event.clientY)">
             <td class="entry-name" :title="row.name">
-              <input v-if="editingName?.row.key === row.key" v-model="editingName.name"
+              <input v-if="editingName && targetKey(editingName.row) === targetKey(row)" v-model="editingName.name"
                 class="entry-rename-input" :aria-label="t('file.rename')" :readonly="editingName.submitting"
                 spellcheck="false" @keydown.stop="handleRenameKey" @pointerdown.stop @click.stop @dblclick.stop
                 @contextmenu.stop.prevent @blur="editingName && !editingName.submitting && finishRename(false)">

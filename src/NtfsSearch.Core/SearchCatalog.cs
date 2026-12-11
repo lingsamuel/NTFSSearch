@@ -30,6 +30,8 @@ public sealed class SearchCatalog
         var snapshot = Volatile.Read(ref published);
         var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lookup = extensions.GetAlternateLookup<ReadOnlySpan<char>>();
+        var registered = registeredExtensions is null ? null : new HashSet<string>(registeredExtensions, StringComparer.OrdinalIgnoreCase);
+        var candidates = registered?.GetAlternateLookup<ReadOnlySpan<char>>();
         Span<char> scratch = stackalloc char[255];
         foreach (var volume in snapshot)
             foreach (var index in volume.Layers)
@@ -37,13 +39,14 @@ public sealed class SearchCatalog
                 {
                     if ((id & 4095) == 0) token.ThrowIfCancellationRequested();
                     if (!index.IsVisible(id) || index.Records[id].IsDirectory) continue;
-                    lookup.Add(index.FileExtension(id, scratch));
+                    // 先用名称片段查询注册集合，避免为未注册的版本号、哈希等候选分配字符串。
+                    var extension = index.FileExtension(id, scratch);
+                    if (extension.IsEmpty || candidates is null || candidates.Value.Contains(extension))
+                        lookup.Add(extension);
                 }
 
         token.ThrowIfCancellationRequested();
-        var registered = registeredExtensions is null ? null : new HashSet<string>(registeredExtensions, StringComparer.OrdinalIgnoreCase);
-        return extensions.Where(extension => registered is null || extension.Length == 0 || registered.Contains(extension))
-            .Select(extension => extension.ToLowerInvariant()).Order(StringComparer.Ordinal).ToArray();
+        return extensions.Select(extension => extension.ToLowerInvariant()).Order(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>即时切换当前目录的排序策略，沿用桌面当前列已经完成的排列。</summary>
@@ -131,11 +134,14 @@ public sealed class SearchCatalog
         => PublishLayers(volumeId, [index]);
 
     public void PublishLayers(string volumeId, IReadOnlyList<SearchIndex> layers, string? generation = null)
+        => PublishLayers(volumeId, layers, generation, null);
+
+    internal void PublishLayers(string volumeId, IReadOnlyList<SearchIndex> layers, string? generation, string? volumeName)
     {
         ArgumentNullException.ThrowIfNull(layers);
         lock (gate)
         {
-            indexes[volumeId] = CreateVolumeView(volumeId, layers);
+            indexes[volumeId] = CreateVolumeView(volumeId, layers, volumeName);
             generations[volumeId] = generation;
             PublishSnapshot();
         }
@@ -147,7 +153,7 @@ public sealed class SearchCatalog
         lock (gate)
         {
             if (!generations.TryGetValue(volumeId, out string? current) || current != generation) return false;
-            indexes[volumeId] = CreateVolumeView(volumeId, layers);
+            indexes[volumeId] = CreateVolumeView(volumeId, layers, indexes[volumeId].VolumeName);
             PublishSnapshot();
         }
         Changed?.Invoke(); return true;
@@ -173,9 +179,9 @@ public sealed class SearchCatalog
         Interlocked.Increment(ref version);
     }
 
-    private PublishedSearchVolume CreateVolumeView(string volumeId, IReadOnlyList<SearchIndex> layers)
+    private PublishedSearchVolume CreateVolumeView(string volumeId, IReadOnlyList<SearchIndex> layers, string? volumeName)
     {
-        var view = new PublishedSearchVolume(volumeId, layers.ToArray());
+        var view = new PublishedSearchVolume(volumeId, layers.ToArray()) { VolumeName = volumeName };
         if (layers.Count != 0 && indexes.TryGetValue(volumeId, out var previous) && previous.Layers.Count != 0
             && previous.Layers[0].Records == layers[0].Records)
             view.DirectorySortOwners = previous.DirectorySortOwners;
@@ -277,6 +283,7 @@ public sealed class SearchCatalog
             }
             if (offset < total) InitializeCursors(cursors, queue, cancellationToken);
             var rows = new List<SearchRow>(Math.Min(limit, 1024));
+            List<(string? VolumeName, ulong? FileReference, string Extension)>? desktopRows = desktop ? new(rows.Capacity) : null;
             List<DirectorySearchRow>? directoryRows = null;
             long skipped = 0;
             while (rows.Count < limit && queue.TryDequeue(out var cursor, out _))
@@ -286,6 +293,10 @@ public sealed class SearchCatalog
                 {
                     int id = cursor.Ids.Current;
                     var row = cursor.Index.GetRow(id);
+                    // 仅为桌面当前页读取操作身份和后缀，均来自命中时的视图，避免刷新后错配行号。
+                    if (desktopRows is not null)
+                        desktopRows.Add((cursor.Volume.VolumeName, cursor.Index.FileReferences?[id],
+                            row.IsDirectory ? "" : cursor.Index.FileExtension(id, row.Name.AsSpan()).ToString().ToLowerInvariant()));
                     if (includeDirectorySizes && row.IsDirectory)
                         (directoryRows ??= []).Add(new(rows.Count, cursor.Volume, cursor.Layer, id, cursor.SortSizes));
                     rows.Add(row);
@@ -295,7 +306,7 @@ public sealed class SearchCatalog
             }
             return new(total, rows, timer.Elapsed)
             {
-                VolumesReady = snapshot.Length, DirectoryRows = directoryRows,
+                VolumesReady = snapshot.Length, DirectoryRows = directoryRows, DesktopRows = desktopRows,
                 DirectorySortPending = pending, DirectorySortFailed = failed
             };
         }

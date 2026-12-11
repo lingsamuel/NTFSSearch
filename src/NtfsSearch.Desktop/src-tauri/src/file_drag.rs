@@ -1,24 +1,13 @@
 use crate::{
-    localization::{error as localized_error, format as localized_format, text},
-    shell_files::{decode_path, delete_items, ItemIdList, OleApartment},
+    localization::{error as localized_error, text},
+    shell_files::{delete_items, verified_paths, ItemIdList, OleApartment},
 };
-use std::{
-    cell::Cell,
-    fs,
-    mem::size_of,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Path, PathBuf},
-    ptr, slice,
-};
+use std::{cell::Cell, mem::size_of, os::windows::ffi::OsStrExt, path::PathBuf, ptr, slice};
 use tauri::{async_runtime::channel, WebviewWindow};
 use windows::{
     core::{Error, BOOL},
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HWND},
-        Storage::FileSystem::{
-            FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-        },
+        Foundation::{GlobalFree, HWND},
         System::{
             Com::{
                 IDataObject, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -47,29 +36,6 @@ pub(crate) async fn drag_files(window: WebviewWindow, keys: Vec<String>) -> Resu
     if keys.is_empty() {
         return Ok(());
     }
-    let paths = keys
-        .iter()
-        .map(|key| decode_path(key))
-        .collect::<Result<Vec<_>, _>>()?;
-    let identities = paths
-        .iter()
-        .map(|path| {
-            let identity = file_identity(path);
-            if identity.is_none() {
-                fs::symlink_metadata(path).map_err(|error| {
-                    localized_format(
-                        "native.drag.path",
-                        &[
-                            ("path", &path.to_string_lossy()),
-                            ("error", &error.to_string()),
-                        ],
-                    )
-                })?;
-            }
-            Ok(identity)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-
     let (completion, mut result) = channel(1);
     let source = window.clone();
     window
@@ -78,7 +44,7 @@ pub(crate) async fn drag_files(window: WebviewWindow, keys: Vec<String>) -> Resu
                 if active.replace(true) {
                     return Ok(());
                 }
-                let response = start_drag(source, &paths, &identities);
+                let response = start_drag(source, &keys);
                 active.set(false);
                 response
             });
@@ -91,32 +57,8 @@ pub(crate) async fn drag_files(window: WebviewWindow, keys: Vec<String>) -> Resu
         .ok_or_else(|| text("native.drag.start").to_owned())?
 }
 
-type FileIdentity = (u64, [u8; 16]);
-
-fn file_identity(path: &Path) -> Option<FileIdentity> {
-    let file = fs::OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)
-        .ok()?;
-    let mut info = FILE_ID_INFO::default();
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            ptr::from_mut(&mut info).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-        .ok()?;
-    }
-    Some((info.VolumeSerialNumber, info.FileId.Identifier))
-}
-
-fn start_drag(
-    window: WebviewWindow,
-    paths: &[PathBuf],
-    identities: &[Option<FileIdentity>],
-) -> Result<(), String> {
+fn start_drag(window: WebviewWindow, keys: &[String]) -> Result<(), String> {
+    let paths = verified_paths(keys)?;
     let hwnd = window
         .hwnd()
         .map_err(|error| localized_error("native.drag.startError", error))?;
@@ -124,12 +66,12 @@ fn start_drag(
         OleApartment::enter().map_err(|error| localized_error("native.drag.startError", error))?;
     // Explorer 可通过桌面下的绝对 PIDL 识别不同父目录中的 Shell 条目。
     // 无法解析为 Shell 条目的路径仍可通过 CF_HDROP 供接收方读取。
-    let item_ids = ItemIdList::from_paths(paths);
+    let item_ids = ItemIdList::from_paths(&paths);
     let id_ptrs = item_ids
         .as_ref()
         .ok()
         .map(|items| items.iter().map(ItemIdList::as_ptr).collect::<Vec<_>>());
-    let data = file_data_object(paths, id_ptrs.as_deref())
+    let data = file_data_object(&paths, id_ptrs.as_deref())
         .map_err(|error| localized_error("native.drag.startError", error))?;
     let performed = performed_effect_format()
         .map_err(|error| localized_error("native.drag.startError", error))?;
@@ -150,11 +92,7 @@ fn start_drag(
             .map_err(|error| localized_error("native.drag.startError", error))?;
     if needs_source_cleanup(&data, performed, effect) {
         // 删除前核对源条目仍是起拖时的文件，目标也不能通过修改数据对象替换删除列表。
-        if paths
-            .iter()
-            .zip(identities)
-            .any(|(path, &identity)| identity.is_none() || file_identity(path) != identity)
-        {
+        if verified_paths(keys).is_err() {
             return Err(text("native.drag.sourceChanged").into());
         }
         let ids = id_ptrs
@@ -278,6 +216,7 @@ fn complete_move(hwnd: HWND, id_ptrs: &[*const ITEMIDLIST]) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell_files::{decode_path, file_identity};
     use base64::{engine::general_purpose::STANDARD, Engine};
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::Ole::DROPEFFECT_NONE;

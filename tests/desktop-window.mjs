@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { access, link, mkdir, mkdtemp, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, parse, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
@@ -356,27 +356,44 @@ async function showFileFixtures(files) {
     await tauri.invoke('plugin:event|listen', { event: 'backend-message', target: { kind: 'Any' }, handler });
   })()`)
   await query('HELLO 000901', 1)
-  const rows = files.map(file => ({
-    name: file.name, fullPath: file.path, key: Buffer.from(file.path, 'utf16le').toString('base64'),
-    isDirectory: file.isDirectory ?? false,
-  }))
-  await evaluate(`(() => {
-    const event = 'backend-message';
-    const result = window.fileFixtureResult;
-    const rows = ${JSON.stringify(rows)}.map(row => ({ ...result.rows[0], ...row, matchRanges: [] }));
-    const ids = Object.getOwnPropertyNames(window.__internal_unstable_listeners_object_id__[event]).map(Number);
-    window.__internal_unstable_listeners_function_id__({ event, payload: { ...result, rows, total: rows.length } }, ids);
-  })()`)
+  const volumes = new Map()
+  async function refresh() {
+    const rows = []
+    for (const file of files) {
+      const root = parse(file.path).root
+      if (!volumes.has(root)) volumes.set(root, (await exec('mountvol.exe', [root, '/L'])).stdout.trim())
+      const info = await stat(file.path, { bigint: true }).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      const reference = (info?.ino ?? 0n).toString(16).toUpperCase().padStart(16, '0')
+      rows.push({
+        name: file.name, fullPath: file.path, key: Buffer.from(file.path, 'utf16le').toString('base64'),
+        identity: volumes.get(root) + '|' + reference, extension: file.extension ?? '',
+        isDirectory: file.isDirectory ?? false,
+      })
+    }
+    await evaluate(`(() => {
+      const event = 'backend-message';
+      const result = window.fileFixtureResult;
+      const rows = ${JSON.stringify(rows)}.map(row => ({ ...result.rows[0], ...row, matchRanges: [] }));
+      const ids = Object.getOwnPropertyNames(window.__internal_unstable_listeners_object_id__[event]).map(Number);
+      window.__internal_unstable_listeners_function_id__({ event, payload: { ...result, rows, total: rows.length } }, ids);
+    })()`)
+  }
+  await refresh()
+  return refresh
 }
 
 async function verifySearchFileCommands() {
   const folder = await mkdtemp(join(output, 'file-commands-'))
   const filename = '重命名 中文.txt'
   const file = join(folder, filename)
-  const result = { name: filename, path: file }
+  const result = { name: filename, path: file, extension: '.txt' }
   const renamed = join(folder, '改名 新文件.txt')
   await writeFile(file, '结果重命名夹具')
-  await showFileFixtures([result, { name: '文件夹', path: folder, isDirectory: true }])
+  const alias = { name: 'example.ab cd', path: join(folder, 'example.ab cd') }
+  await link(file, alias.path)
+  const refresh = await showFileFixtures([result, { name: '文件夹', path: folder, isDirectory: true }, alias])
   const row = "document.querySelector('tbody tr')"
   const editor = "document.querySelector('.entry-name input')"
   const select = () => evaluate(`${row}.click()`)
@@ -408,6 +425,34 @@ async function verifySearchFileCommands() {
   await key('Escape')
   assert.equal(await evaluate(`${editor} === null`), true, 'Esc 取消改名')
   assert.equal(await readFile(file, 'utf8'), '结果重命名夹具')
+  await key('F2')
+  await refresh()
+  assert.equal(await evaluate(`${editor}?.value`), filename, '相同身份刷新保留编辑')
+  await rename(file, file + '.previous')
+  await writeFile(file, '相同路径的新文件')
+  await refresh()
+  assert.equal(await evaluate(`${editor} === null`), true, '新对象不能继承旧编辑框')
+  assert.equal(await evaluate(`${row}.getAttribute('aria-selected')`), 'false', '同路径替换后清除选区')
+
+  // WebView 尚未收到下一次刷新，磁盘上的文件已被替换。由桌面壳拦截旧操作。
+  await select()
+  await key('F2')
+  await rename(file, file + '.replacement')
+  await rename(file + '.previous', file)
+  await evaluate(`${editor}.value = 'stale.txt'; ${editor}.dispatchEvent(new Event('input', { bubbles: true }))`)
+  await key('Enter')
+  await until(() => evaluate("document.querySelector('.operation-feedback.error')?.textContent.includes('身份')"), '拒绝过期的重命名')
+  assert.equal(await readFile(file, 'utf8'), '结果重命名夹具')
+  await key('Escape')
+  await refresh()
+
+  const aliasRow = "document.querySelector('tbody tr:last-child')"
+  await evaluate(`${aliasRow}.click()`)
+  assert.equal(await evaluate(`${row}.getAttribute('aria-selected')`), 'false', '同一 FRN 的其他硬链接不跟随选中')
+  await key('F2')
+  assert.equal(await evaluate(`${editor}.selectionEnd`), alias.name.length, '无后缀时选择整个名称')
+  assert.equal(await evaluate(`${aliasRow}.dataset.fileExtension`), undefined, '无后缀不请求关联图标')
+  await key('Escape')
   await menu()
   await evaluate(`[...document.querySelectorAll('.file-menu[role=menu] button')]
     .find(button => button.firstChild.textContent.trim() === '重命名').click()`)

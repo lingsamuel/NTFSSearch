@@ -262,7 +262,7 @@ internal sealed partial class MemoryVolumeBackend(SearchCatalog catalog,
                 volume.NeedsScan = false;
                 volume.RestoredFromSnapshot = true;
                 if (!volume.Refresh) SetSnapshotReadyStatus(volume);
-                catalog.PublishLayers(volume.Key, view.Layers);
+                catalog.PublishLayers(volume.Key, view.Layers, null, volume.Volume.Id);
             }
             StatusChanged?.Invoke();
         }

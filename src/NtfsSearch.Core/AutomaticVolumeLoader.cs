@@ -100,7 +100,7 @@ public sealed class AutomaticVolumeLoader(IAutomaticVolumeBackend backend, Searc
                     {
                         if (await backend.LoadAsync(work.Volume, cancellation) is not { } loaded) return;
                         var layers = loaded.Layers ?? [loaded.Index];
-                        catalog.PublishLayers(VolumeCache.Key(work.Volume), layers, loaded.Manifest?.SnapshotFile);
+                        catalog.PublishLayers(VolumeCache.Key(work.Volume), layers, loaded.Manifest?.SnapshotFile, work.Volume.Id);
                         backend.OnPublished(work.Volume, loaded.Manifest?.SnapshotFile);
                         string repairError = loaded.UsedBackup ? RequestRebuild(work.Volume) : "";
                         long count = layers.Sum(i => (long)i.VisibleCount);

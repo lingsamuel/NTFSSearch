@@ -21,6 +21,8 @@ export const fileMenuActions = [
 
 export interface SearchRow {
   key: string
+  identity: string
+  extension: string
   name: string
   fullPath: string
   matchRanges: number[]

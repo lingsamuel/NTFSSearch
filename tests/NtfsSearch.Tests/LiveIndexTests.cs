@@ -81,6 +81,60 @@ public class LiveIndexTests
     {
         var c = new SearchCatalog(); c.PublishLayers("C", live.Layers); return c;
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MixedScanPathsFollowDirectoryRowsEvenWhenReplayIsUnchanged(bool precompute)
+    {
+        var builder = new IndexBuilder(4, false, IndexMetadata.All, precompute);
+        builder.Add(@"C:\", "current", isDirectory: true, fileReference: 10, parentReference: 5);
+        builder.Add(@"C:\old\", "child", isDirectory: true, fileReference: 11, parentReference: 10);
+        builder.Add(@"C:\old\child\", "report", fileReference: 12, parentReference: 11);
+        builder.Add(@"C:\outside\", "anchor", fileReference: 13, parentReference: 99);
+        var original = builder.Build();
+        var live = new LiveVolumeIndex(original, new(1, 0));
+        live.Apply(Tx(0, new IndexedFileState(10, true, [new(5, @"C:\", "current")])));
+        var paths = Catalog(live).Search("", SortField.Path).Rows.Select(row => row.FullPath);
+        Assert.Equal(new[] { @"C:\current", @"C:\current\child", @"C:\current\child\report", @"C:\outside\anchor" }, paths);
+        Assert.Equal(2, original.Search(@"old\").TotalCount);
+    }
+
+    [Fact]
+    public void DeletingTransientParentReleasesHiddenDescendantsAndPreservesMovedOnes()
+    {
+        var live = new LiveVolumeIndex(Baseline(), new(1, 0));
+        int stable = live.DirectoryGraph.Count;
+        live.Apply(Tx(0, new IndexedFileState(30, true, [new(5, @"C:\", "tmp")]),
+            new IndexedFileState(31, true, [new(30, @"C:\tmp\", "hidden")]),
+            new IndexedFileState(32, true, [new(30, @"C:\tmp\", "keep")]),
+            new IndexedFileState(33, false, [new(32, @"C:\tmp\keep\", "report")])));
+        // 删除父目录已经使子项不可见，迟到的删除将被去重，不能依赖它来释放目录图。
+        live.Apply(Tx(1, new IndexedFileState(30, true, []),
+            new IndexedFileState(32, true, [new(5, @"C:\", "keep")])));
+        live.Apply(Tx(2, new IndexedFileState(31, true, [])));
+        Assert.Equal(stable + 1, live.DirectoryGraph.Count);
+        Assert.False(live.DirectoryGraph.ContainsKey(31));
+        Assert.True(live.DirectoryGraph.ContainsKey(32));
+        Assert.Equal(@"C:\keep\report", Assert.Single(Catalog(live).Search("report").Rows).FullPath);
+    }
+
+    [Fact]
+    public void DirectoryChurnReleasesTransientIdentitiesButStillMasksBaseline()
+    {
+        var live = new LiveVolumeIndex(Baseline(), new(1, 0));
+        live.Apply(Tx(0, new IndexedFileState(11, true, [])));
+        int stable = live.DirectoryGraph.Count;
+        for (int i = 0; i < 100; i++)
+        {
+            ulong id = (ulong)(100 + i);
+            live.Apply(Tx(2 * i + 1, new IndexedFileState(id, true, [new(5, @"C:\", "temporary")])));
+            live.Apply(Tx(2 * i + 2, new IndexedFileState(id, true, [])));
+        }
+        Assert.Equal(stable, live.DirectoryGraph.Count);
+        Assert.True(live.DirectoryGraph[11].Deleted);
+        Assert.Empty(Catalog(live).Search("temporary").Rows);
+    }
     [Fact]
     public void FullIdentityHardLinksReplaceDeleteRecreateAndDuplicate()
     {

@@ -103,7 +103,7 @@ async fn copy_files(window: WebviewWindow, keys: Vec<String>, cut: bool) -> Resu
 
 #[tauri::command]
 async fn rename_file(window: WebviewWindow, key: String, name: String) -> Result<bool, String> {
-    file_rename::rename_file(window, &key, &name).await
+    file_rename::rename_file(window, key, &name).await
 }
 
 #[tauri::command]

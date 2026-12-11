@@ -252,6 +252,11 @@ def check_search_extensions(command):
         env.pop("NTFS_SEARCH_PORT", None)
 
         def verify(backend, send, receive):
+            send(dict(type="query", requestId=1, text="000901", matchPath=False))
+            page = receive("result", lambda event: event["requestId"] == 1)
+            item, = page["rows"]
+            assert item["identity"] == f"smoke-volume|{(1 << 32) + 901:016X}", item
+            assert item["extension"] == ".txt", item
             send(dict(type="cancelSearchExtensions", requestId=10),
                  dict(type="searchExtensions", requestId=10),
                  dict(type="searchExtensions", requestId=11))

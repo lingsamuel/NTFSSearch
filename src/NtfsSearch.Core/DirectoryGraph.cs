@@ -14,15 +14,29 @@ internal sealed class DirectoryGraph : IEnumerable<KeyValuePair<ulong, LiveVolum
     { this.baseline = baseline; Overrides = overrides; }
 
     internal static DirectoryGraph Create(SearchIndex baseline, CancellationToken token)
+        => Create(baseline, token, out _);
+
+    // 两遍 MFT 枚举可能跨过目录移动。借用查找基线行的结果，只记录不符合当前父子关系的路径。
+    internal static DirectoryGraph Create(SearchIndex baseline, CancellationToken token, out HashSet<ulong>? stale)
     {
+        stale = null;
         var graph = new DirectoryGraph(baseline, ImmutableDictionary<ulong, LiveVolumeIndex.DirectoryNode>.Empty);
         var anchors = graph.Overrides.ToBuilder();
         for (int d = 0; d < baseline.Directories.Length; d++)
         {
             if ((d & 65535) == 0) token.ThrowIfCancellationRequested();
             ulong reference = baseline.DirectoryReferences![d];
-            if (!anchors.ContainsKey(reference) && !graph.TryGetBaseline(reference, out _, out _))
+            if (anchors.ContainsKey(reference)) continue;
+            if (!graph.TryGetBaseline(reference, out var node, out int row))
+            {
                 anchors.Add(reference, new(0, ReadOnlyMemory<char>.Empty, baseline.Directories[d]));
+                continue;
+            }
+            string parent = baseline.Directories[baseline.Records[row].Directory];
+            var path = baseline.Directories[d].AsSpan();
+            if (path.Length != parent.Length + node.Name.Length + 1 || !path.StartsWith(parent, StringComparison.Ordinal)
+                || !path[parent.Length..^1].SequenceEqual(node.Name.Span))
+                (stale ??= []).Add(reference);
         }
         return new(baseline, anchors.ToImmutable());
     }
@@ -49,8 +63,9 @@ internal sealed class DirectoryGraph : IEnumerable<KeyValuePair<ulong, LiveVolum
     internal DirectoryGraph SetItem(ulong reference, LiveVolumeIndex.DirectoryNode node)
     {
         if (TryGetValue(reference, out var previous) && previous.SameValue(node)) return this;
-        var next = TryGetBaseline(reference, out var original, out _) && original.SameValue(node)
-            ? Overrides.Remove(reference) : Overrides.SetItem(reference, node);
+        // 删除标记只用于遮蔽基线目录。纯增量目录删除后查不到父节点即可阻断其后代。
+        bool redundant = TryGetBaseline(reference, out var original, out _) ? original.SameValue(node) : node.Deleted;
+        var next = redundant ? Overrides.Remove(reference) : Overrides.SetItem(reference, node);
         return ReferenceEquals(next, Overrides) ? this : new(baseline, next);
     }
 

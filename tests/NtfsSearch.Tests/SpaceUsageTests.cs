@@ -8,6 +8,25 @@ public sealed class SpaceUsageTests
     private const string Root = @"C:\";
 
     [Fact]
+    public void ReplacedExclusionsFindEveryParentSlotIncludingZeroAndUnknownSizes()
+    {
+        var builder = new IndexBuilder(5, false, precomputeSort: false);
+        builder.Add(Root, "folder", isDirectory: true, fileReference: 10, parentReference: 5);
+        builder.Add(@"C:\folder\", "zero", 0, fileReference: 21, parentReference: 10);
+        builder.Add(@"C:\FOLDER\", "unknown", fileReference: 22, parentReference: 10);
+        builder.Add(@"C:\folder\", "item", 20, fileReference: 23, parentReference: 10);
+        builder.Add(Root, "item", 20, fileReference: 23, parentReference: 5);
+        var usage = SpaceUsageIndex.Create(Root, [builder.Build()]);
+        var filter = usage.CreateFilter([new(@"C:\folder\zero", 11), new(@"C:\folder\unknown", 12),
+            new(@"C:\folder\item", 13)]);
+        var folder = usage.Read(10, 10, filter: filter);
+        Assert.True(folder.IsEmpty);
+        Assert.Equal(0, folder.UnknownFiles);
+        Assert.Equal(0, folder.Bytes);
+        Assert.Equal(@"C:\item", Assert.Single(usage.Read(0, 10, filter: filter).Children).Path);
+    }
+
+    [Fact]
     public void DirectoryTotalsUseLogicalBytesPerVisiblePath()
     {
         var builder = new IndexBuilder();

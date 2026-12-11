@@ -32,24 +32,24 @@ internal static class VolumeJournalService
     private static T Retry<T>(Func<T> action, Func<Exception, bool> retryable, CancellationToken token,
         Action<Exception>? waiting, Action<TimeSpan, CancellationToken>? delay)
     {
-        int milliseconds = 100;
-        while (true)
+        // 短暂共享冲突在本批内退避。连续失败交还卷监控报告错误，从上次发布的水位恢复。
+        const int retries = 3;
+        for (int attempt = 0; ; attempt++)
         {
             token.ThrowIfCancellationRequested();
             try { return action(); }
-            catch (Exception error) when (retryable(error))
+            catch (Exception error) when (attempt < retries && retryable(error))
             {
                 waiting?.Invoke(error);
-                var duration = TimeSpan.FromMilliseconds(milliseconds);
+                var duration = TimeSpan.FromMilliseconds(100 << attempt);
                 if (delay is not null) delay(duration, token);
                 else if (token.WaitHandle.WaitOne(duration)) token.ThrowIfCancellationRequested();
-                milliseconds = Math.Min(milliseconds * 2, 2000);
             }
         }
     }
 
     private static bool IsRetryableFileRead(Exception error) => !RequiresRebuild(error)
-        && error is IOException or UnauthorizedAccessException or Win32Exception;
+        && error is IOException or Win32Exception { NativeErrorCode: 32 or 33 };
 
     internal sealed class CurrentStateReadException(Exception inner) : IOException("子树当前状态暂时不可读取。", inner);
 

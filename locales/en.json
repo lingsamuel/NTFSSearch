@@ -150,7 +150,7 @@
     "native.clipboard.copyFailed": "Could not copy the selected files: {error}",
     "native.clipboard.cutFailed": "Could not cut the selected files: {error}",
     "native.fileOperation.unavailable": "Could not start the Windows file operation.",
-    "native.drag.path": "Could not drag {path}: {error}",
+    "native.filePath.changed": "The item changed or its identity could not be verified. Select it again before retrying. {path}",
     "native.drag.sourceChanged": "The files were copied. Source files were left in place because they changed or their identity could not be verified.",
     "native.drag.sourceCleanupError": "The files were copied, but the sources could not be cleaned up: {error}",
     "native.drag.sourceCleanupIncomplete": "The files were copied. Source cleanup did not finish.",

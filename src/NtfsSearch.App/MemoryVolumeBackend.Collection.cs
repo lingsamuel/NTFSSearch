@@ -61,7 +61,12 @@ internal sealed partial class MemoryVolumeBackend
                         if (fence.JournalId != target.JournalId || fence.NextUsn < target.NextUsn)
                             throw new JournalInvalidatedException("回放期间USN日志已更换。");
                     }
-                    else ApplyFrame(live, frame, scanToken);
+                    else
+                    {
+                        var change = await CollectorWire.ReadChangeAsync(frame, t => ReadBufferedAsync(buffered.Reader, t),
+                            live.Position!, live.AppliedSequence, scanToken);
+                        live.Apply(change, scanToken);
+                    }
                 }
                 if (intake.IsFaulted) await intake;
                 live.CompactIfNeeded(scanToken);
@@ -162,30 +167,33 @@ internal sealed partial class MemoryVolumeBackend
             var live = graph is not null ? new LiveVolumeIndex(initial.Layers.ToArray(), graph, 0, start)
                 : new LiveVolumeIndex(initial.Layers.Single(), start, token);
             bool ready = start == target;
-            if (ready) Publish(volume, generation, live, changed: false, monitoring: true, status: LiveStatus(volume, live));
+            bool changed = !ReferenceEquals(live.Layers[0], initial.Layers[0]);
+            if (ready)
+            {
+                Publish(volume, generation, live, changed, monitoring: true, status: LiveStatus(volume, live));
+                changed = false;
+            }
             else Report(volume, generation, new("backend.index.catchingUpJournal"));
-            bool changed = false;
             HashSet<ulong>? fileParents = null;
-            SpaceActivityObservation? batchObservation = null;
             while (true)
             {
                 var frame = await frames.ReadAsync(token);
                 var observation = AnalysisObservation;
                 if (!ready || observation?.VolumeKey != volume.Key) observation = null;
-                if (!ReferenceEquals(observation, batchObservation))
+                var change = await CollectorWire.ReadChangeAsync(frame, frames.ReadAsync,
+                    live.Position!, live.AppliedSequence, token);
+                if (observation is not null)
                 {
-                    batchObservation = observation;
-                    fileParents = observation is null ? null : [];
+                    fileParents ??= [];
+                    live.CollectFileParents(change.Transaction, fileParents);
                 }
-                var (final, applied) = ApplyFrame(live, frame, token, fileParents);
-                changed |= applied;
-                if (!final) continue;
+                changed |= live.Apply(change, token);
                 changed |= live.CompactIfNeeded(token);
                 bool caughtUp = live.Position!.NextUsn >= target.NextUsn;
                 DesktopText? status = caughtUp && !ready ? LiveStatus(volume, live) : null;
                 // 一个原始USN批次可拆成多帧。跨帧补采完整后才同时发布视图和水位。
                 Publish(volume, generation, live, changed, monitoring: caughtUp, status: status,
-                    observation: batchObservation, fileParents: fileParents);
+                    observation: observation, fileParents: fileParents);
                 ready |= caughtUp;
                 changed = false;
                 fileParents?.Clear();
@@ -241,7 +249,7 @@ internal sealed partial class MemoryVolumeBackend
         }
     }
 
-    private static async Task<CollectorFrame> ReadBufferedAsync(ChannelReader<CollectorFrame> reader, CancellationToken token)
+    private static async ValueTask<CollectorFrame> ReadBufferedAsync(ChannelReader<CollectorFrame> reader, CancellationToken token)
     {
         if (await reader.WaitToReadAsync(token) && reader.TryRead(out var next)) return next;
         throw new EndOfStreamException("USN采集连接提前关闭。");
@@ -258,19 +266,6 @@ internal sealed partial class MemoryVolumeBackend
         return (start, target);
     }
 
-    private static (bool Final, bool Changed) ApplyFrame(LiveVolumeIndex live, CollectorFrame frame, CancellationToken token,
-        HashSet<ulong>? fileParents = null)
-    {
-        if (frame.Kind == CollectorFrameKind.Error) throw CollectorWire.ReadError(frame);
-        if (frame.Kind != CollectorFrameKind.Changes) throw new InvalidDataException("缺少USN事务。");
-        var change = ChangeLogStore.Decode(frame.Payload);
-        var transaction = change.Transaction;
-        if (change.Sequence != live.AppliedSequence + 1 || transaction.From != live.Position)
-            throw new InvalidDataException("USN事务序号或水位不连续。");
-        if (fileParents is not null) live.CollectFileParents(transaction, fileParents);
-        return (transaction.To != transaction.From, live.Apply(change, token));
-    }
-
     private void Publish(VolumeState volume, int generation, LiveVolumeIndex live, bool changed,
         bool scanned = false, bool monitoring = false, DesktopText? status = null,
         SpaceActivityObservation? observation = null, HashSet<ulong>? fileParents = null)
@@ -285,7 +280,7 @@ internal sealed partial class MemoryVolumeBackend
             if (scanned) volume.NeedsScan = volume.Refresh = volume.RestoredFromSnapshot = false;
             volume.Monitoring = monitoring;
             if (status is not null) volume.Status = new(volume.Volume.Root, status);
-            if (changed) catalog.PublishLayers(volume.Key, layers);
+            if (changed) catalog.PublishLayers(volume.Key, layers, null, volume.Volume.Id);
         }
         if (observation is not null && fileParents is { Count: > 0 }) FileActivity?.Invoke(observation, fileParents);
         if (status is not null) StatusChanged?.Invoke();

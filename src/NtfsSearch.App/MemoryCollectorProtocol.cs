@@ -101,6 +101,33 @@ internal sealed record MemoryCollectorRequest(NtfsVolume Volume, string DataDire
 
 internal static class CollectorWire
 {
+    /// <summary>初扫回放与实时监控共用。只有同一批的所有分帧连续到达后，才允许推进索引。</summary>
+    internal static async ValueTask<CommittedChange> ReadChangeAsync(CollectorFrame frame,
+        Func<CancellationToken, ValueTask<CollectorFrame>> readNext, JournalPosition position, long sequence,
+        CancellationToken token)
+    {
+        // 早一帧删除父目录时，移出它的子目录可能仍在后一帧。逐帧隐藏后代将丢失未直接变更的文件。
+        List<IndexedFileState>? pending = null;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (frame.Kind == CollectorFrameKind.Error) throw ReadError(frame);
+            if (frame.Kind != CollectorFrameKind.Changes) throw new InvalidDataException("缺少USN事务。");
+            var change = ChangeLogStore.Decode(frame.Payload);
+            var transaction = change.Transaction;
+            if (change.Sequence != ++sequence || transaction.From != position)
+                throw new InvalidDataException("USN事务序号或水位不连续。");
+            if (transaction.To != position)
+            {
+                if (pending is null) return change;
+                pending.AddRange(transaction.Files);
+                return new(sequence, transaction with { Files = pending });
+            }
+            (pending ??= []).AddRange(transaction.Files);
+            frame = await readNext(token);
+        }
+    }
+
     internal static NtfsVolume ReadVolume(BinaryReader reader)
         => new(reader.ReadString(), reader.ReadString(), 0, "");
 

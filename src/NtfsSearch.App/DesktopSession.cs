@@ -530,12 +530,14 @@ internal sealed class DesktopSession
             result.DirectorySortPending, result.DirectorySortFailed,
             Rows = result.Rows.Select((row, index) =>
             {
+                var entry = result.DesktopRows![index];
                 var size = result.DirectoryRows is { } directories && folder < directories.Count && directories[folder].PageIndex == index
                     ? displayedDirectorySizes[folder++] : new DirectorySizeText(FileSizeDisplay.Format(row.Size),
                         row.Size is long bytes ? $"{bytes:N0} B" : null, null);
                 return new
                 {
                     Key = DesktopFileActions.EncodePath(row.FullPath),
+                    Identity = $"{entry.VolumeName}|{entry.FileReference:X16}", entry.Extension,
                     row.Name, row.FullPath, row.IsDirectory,
                     MatchRanges = SearchQuery.MatchRanges(row.FullPath, row.Name.Length, terms, page.MatchPath),
                     size.SizeText, size.SizeBytesText, size.SizeHint,

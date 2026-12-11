@@ -1,6 +1,4 @@
-use crate::shell_files::{
-    decode_path, delete_items, on_window_thread, operation_completed, ItemIdList,
-};
+use crate::shell_files::{delete_items, on_window_thread, operation_completed, ItemIdList};
 use std::path::PathBuf;
 use tauri::WebviewWindow;
 use windows::{
@@ -20,12 +18,8 @@ pub(crate) async fn delete_files(
     if keys.is_empty() {
         return Ok(false);
     }
-    let paths = keys
-        .iter()
-        .map(|key| decode_path(key))
-        .collect::<Result<Vec<_>, _>>()?;
-    on_window_thread(window, "native.delete.failed", move |hwnd| {
-        delete_paths(hwnd, &paths, permanent)
+    on_window_thread(window, keys, "native.delete.failed", move |hwnd, paths| {
+        delete_paths(hwnd, paths, permanent)
     })
     .await
 }
