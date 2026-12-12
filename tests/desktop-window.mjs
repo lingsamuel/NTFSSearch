@@ -514,11 +514,14 @@ async function verifyFileMenu() {
   const menu = "document.querySelector('.item-menu[role=menu]')"
   const first = menu + ".querySelector(':scope > button')"
   const caption = () => evaluate(`${first}.firstChild.textContent.trim()`)
+  const bounds = () => evaluate(`${menu}.getBoundingClientRect().toJSON()`)
+  // 右下角打开时，菜单可以向左变宽，右边缘和各操作的纵向位置应保持不变。
   const position = () => evaluate(`[...${menu}.querySelectorAll(':scope > button')].map(button => {
-    const { x, y, height } = button.getBoundingClientRect(); return [x, y, height]
+    const { right, y, height } = button.getBoundingClientRect()
+    return [right, y, height].map(value => Math.round(value * devicePixelRatio))
   })`)
-  const open = (index, y = 400) => evaluate(`document.querySelectorAll('tbody tr')[${index}].dispatchEvent(
-    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 650, clientY: ${y} }))`)
+  const open = (index, y = 400, x = 650) => evaluate(`document.querySelectorAll('tbody tr')[${index}].dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y} }))`)
   const key = name => evaluate(`document.activeElement.dispatchEvent(
     new KeyboardEvent('keydown', { key: '${name}', bubbles: true, cancelable: true }))`)
   const extras = () => evaluate(`[...${menu}.querySelectorAll('.explorer-commands button')].map(b => b.textContent.trim())`)
@@ -554,13 +557,17 @@ async function verifyFileMenu() {
       const result = await send(...args)
       record.status = result.headers.get('Tauri-Response')
       record.data = await result.clone().json()
-      if (window.holdMenu) await new Promise(release => { record.release = release })
+      if (window.holdMenu) {
+        const replacement = await new Promise(release => { record.release = release })
+        if (replacement !== undefined) return new Response(JSON.stringify(replacement), { headers: result.headers })
+      }
       return result
     }
   })()`)
   await open(0)
   await until(() => evaluate('menuRequests.length === 2 && menuRequests.every(r => r.release)'), '收到两类菜单查询')
   const initial = await position()
+  assert.equal((await bounds()).width, 216, '开启菜单扩展不会预先加宽常驻操作')
   assert.equal(await lastFixed(), '属性', '加载扩展前属性已位于常驻区末尾')
   assert.equal(await caption(), '打开')
   assert.deepEqual(await extras(), [])
@@ -616,6 +623,30 @@ async function verifyFileMenu() {
   assert.deepEqual(await extras(), directory, '晚到的文件命令不能覆盖目录')
   assert.equal(await evaluate(`${first}.querySelector('img')`), null, '文件夹不沿用文件图标')
   await key('Escape')
+
+  // 分别让默认程序和扩展命令成为最长项，验证宽度不依赖测试机安装的软件。
+  for (const x of [20, 650]) {
+    await evaluate('menuRequests.length = 0; window.holdMenu = true')
+    await open(0, 400, x)
+    await until(() => evaluate('menuRequests.length === 2 && menuRequests.every(r => r.release)'), '暂存宽度测试响应')
+    const start = await bounds()
+    assert.equal(start.width, 216, '重开菜单清除上次的宽度')
+    await evaluate("window.holdMenu = false; menuRequests.find(r => r.name === 'default_app_name').release('示例文档编辑应用程序')")
+    await until(async () => await caption() === '用 示例文档编辑应用程序 打开', '显示较长的默认应用名')
+    const expanded = await bounds()
+    assert.ok(expanded.width > start.width && expanded.width < 296, '按名称和快捷键需要的空间扩宽')
+    assert.ok(await evaluate(`${first}.querySelector('span').scrollWidth <= ${first}.querySelector('span').clientWidth`))
+    await evaluate("menuRequests.find(r => r.name === 'explorer_commands').release([[1, '超长命令'.repeat(12)]])")
+    await until(async () => (await extras()).length, '显示超长命令')
+    const capped = await bounds()
+    assert.equal(capped.width, 296)
+    const edge = x === 20 ? 'left' : 'right'
+    assert.ok(Math.abs(expanded[edge] - start[edge]) < 0.01)
+    assert.ok(Math.abs(capped[edge] - start[edge]) < 0.01)
+    assert.ok(capped.left >= 3.99 && capped.right <= 656.01)
+    console.log('菜单宽度', edge, start.width, expanded.width, capped.width)
+    await key('Escape')
+  }
 
   await open(2)
   await until(() => evaluate("menuRequests.filter(r => r.name === 'default_app_name').at(-1).data === null"), '无关联时不显示系统选择器名称')
@@ -702,13 +733,20 @@ async function verifySpaceFileMenu(appName) {
     window.__internal_unstable_listeners_function_id__({ event, payload: { ...menuSpace, volumeName, folder } }, ids)
   })()`)
   await until(() => evaluate('document.querySelector(".space-tile")?.title.includes("演示 文件.txt")'), '显示真实文件')
+  await evaluate('menuRequests.length = 0; window.holdMenu = true')
   await evaluate(`document.querySelector('.space-tile').dispatchEvent(new KeyboardEvent('keydown',
     { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))`)
   const popover = "document.querySelector('.item-menu:popover-open')"
+  await until(() => evaluate('menuRequests.length === 2 && menuRequests.every(r => r.release)'), '暂存空间分析菜单响应')
+  const initial = await evaluate(`${popover}.getBoundingClientRect().toJSON()`)
+  assert.equal(initial.width, 216, '空间分析的键盘菜单也从基础宽度开始')
+  await evaluate('window.holdMenu = false; menuRequests.forEach(r => r.release())')
   await until(() => evaluate(`Boolean(${popover}?.querySelector('.explorer-commands button'))
     && ${popover}.querySelector('button').textContent.trim() === ${JSON.stringify('用 ' + appName + ' 打开')}`), '空间分析默认程序与扩展命令')
   assert.ok(await evaluate(`${popover}.textContent.includes('临时排除')`))
   await until(() => evaluate(`${popover}.querySelector('button img')?.naturalWidth > 0`), '空间分析默认程序图标')
+  const loaded = await evaluate(`${popover}.getBoundingClientRect().toJSON()`)
+  assert.ok(loaded.width >= initial.width && loaded.width <= 296 && loaded.left >= 3.99 && loaded.right <= 656.01)
   assert.equal(await evaluate(`${popover}.querySelector(':scope > button:last-of-type').textContent.trim()`), '属性')
   await checkProperties(/演示 文件/)
   await click('返回搜索')

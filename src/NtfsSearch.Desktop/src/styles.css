@@ -470,8 +470,17 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 }
 .file-menu button:hover, .file-menu button:focus-visible { background: var(--accent-quiet); }
 .file-menu kbd { color: var(--muted); font: inherit; font-size: 11px; }
-.item-menu { grid-template-columns: minmax(0, 1fr); }
-.item-menu.extended { width: min(296px, calc(100vw - 8px)); }
+/* 以触发点为起点。百分比随菜单自身宽度变化，异步扩宽时只向左让出不足的空间。 */
+.item-menu, .space-popover {
+  inset: auto auto auto 0;
+  translate: clamp(4px, var(--menu-x), 100vw - 100% - 4px);
+}
+.item-menu {
+  grid-template-columns: minmax(0, 1fr);
+  width: max-content;
+  min-width: min(216px, calc(100vw - 8px));
+  max-width: min(296px, calc(100vw - 8px));
+}
 .item-menu button { min-width: 0; gap: 8px; white-space: nowrap; }
 .item-menu button span { overflow: hidden; text-overflow: ellipsis; }
 .item-menu.with-icons button { position: relative; padding-left: 32px; }

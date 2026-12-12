@@ -406,8 +406,7 @@ async function openMenu(row: SearchRow, x: number, y: number) {
   const element = menuElement.value
   if (!element || !menu.value) return
   menu.value = {
-    key: targetKey(row),
-    left: Math.max(4, Math.min(x, window.innerWidth - element.offsetWidth - 4)),
+    ...menu.value,
     top: Math.max(4, Math.min(y, window.innerHeight - element.offsetHeight - 4)),
   }
   element.querySelector('button')?.focus({ preventScroll: true })
@@ -586,8 +585,8 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
       <p v-if="emptyMessage" role="status">{{ emptyMessage }}</p>
     </div>
     <div v-if="menu" ref="menuElement" class="file-menu item-menu" role="menu" :aria-label="t('file.actions')"
-      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands, 'with-icons': iconColumn }"
-      :style="{ left: menu.left + 'px', top: menu.top + 'px' }" @pointerdown.stop @keydown="handleMenuKey"
+      :class="{ 'with-icons': iconColumn }"
+      :style="{ '--menu-x': menu.left + 'px', top: menu.top + 'px' }" @pointerdown.stop @keydown="handleMenuKey"
       @focusout="(event) => { if (!menuElement?.contains(event.relatedTarget as Node)) closeMenu() }">
       <template v-for="action in fileMenuActions" :key="action.type">
         <button type="button" role="menuitem" @click="runAction(action.type, menu.key)">

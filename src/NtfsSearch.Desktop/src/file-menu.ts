@@ -64,7 +64,7 @@ export function useFileMenu(reportError: (message: string) => void) {
       if (id !== current || !items.length) return
       const { top, bottom, height } = element.getBoundingClientRect()
       const below = window.innerHeight - bottom
-      // 在同一菜单内向空余较多的一侧扩展，让原有按钮的屏幕坐标保持不变。
+      // 扩展区向上或向下展开，保持常驻命令的纵向位置。
       commands.value = items
       await nextTick()
       if (id !== current) return

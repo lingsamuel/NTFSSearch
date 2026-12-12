@@ -234,7 +234,7 @@ function tileTitle(tile: Tile, includeShare = false) {
 function showPopover(element: HTMLElement | undefined, left: number, top: number) {
   if (!element) return
   if (!element.matches(':popover-open')) element.showPopover()
-  element.style.left = Math.max(4, Math.min(left, window.innerWidth - element.offsetWidth - 4)) + 'px'
+  element.style.setProperty('--menu-x', left + 'px')
   element.style.top = Math.max(4, Math.min(top, window.innerHeight - element.offsetHeight - 4)) + 'px'
   element.querySelector('button')?.focus({ preventScroll: true })
 }
@@ -431,7 +431,7 @@ onBeforeUnmount(() => {
       </span>
     </footer>
     <div ref="tileMenu" class="file-menu item-menu space-popover" popover role="group" :aria-label="t('file.actions')"
-      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands, 'with-icons': iconColumn }"
+      :class="{ 'with-icons': iconColumn }"
       @beforetoggle="closeTileMenu" @keydown="moveMenuFocus">
       <template v-if="menuItem">
         <button v-for="action in fileMenuActions" :key="action.type" type="button" @click="chooseTileAction(action.type)">
@@ -569,7 +569,7 @@ onBeforeUnmount(() => {
 .space-details { display: flex; align-items: center; gap: 10px; padding: 0 16px; min-width: 0; color: var(--muted); }
 .space-unknown { margin-left: auto; color: var(--warning); }
 
-.space-popover { margin: 0; inset: auto; color: inherit; }
+.space-popover { margin: 0; color: inherit; }
 .space-popover:not(:popover-open) { display: none; }
 .space-exclusions { width: min(420px, calc(100vw - 8px)); }
 .space-exclusions ul { margin: 0; padding: 0; list-style: none; max-height: min(300px, 55vh); overflow: auto; }
