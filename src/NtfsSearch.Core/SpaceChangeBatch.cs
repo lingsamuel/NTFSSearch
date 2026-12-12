@@ -12,19 +12,19 @@ internal readonly record struct SpaceDelta(long Added, long Released, long Moved
 internal sealed class SpaceChangeBatch
 {
     private readonly HashSet<ulong> files = [];
-    private readonly Dictionary<(SearchIndex Layer, int Slot), (string Path, long Bytes)> moved = [];
+    private readonly Dictionary<(SearchIndex Layer, int Slot), (DirectoryPaths Paths, long Bytes)> moved = [];
 
     internal bool Incomplete { get; private set; }
 
     internal void Touch(ulong file) => files.Add(file);
 
     // 借排序修正的遍历只累计仍可见的移动行。同一文件有单独更新时由首尾链接比较统一结算。
-    internal void MoveFile(SearchIndex layer, int id, string path)
+    internal void MoveFile(SearchIndex layer, int id, DirectoryPaths paths)
     {
         if (files.Contains(layer.FileReferences![id])) return;
         if (!layer.HasSize(id)) { Incomplete = true; return; }
         var key = (layer, layer.Records[id].Directory);
-        moved[key] = (path, moved.GetValueOrDefault(key).Bytes + layer.Size(id));
+        moved[key] = (paths, moved.GetValueOrDefault(key).Bytes + layer.Size(id));
     }
 
     internal Dictionary<SpaceDirectory, SpaceDelta> Measure(IReadOnlyList<SearchIndex> before,
@@ -57,12 +57,12 @@ internal sealed class SpaceChangeBatch
                 Accumulate(newLinks[i].Parent, new(newLinks[i].Size ?? 0, 0));
         }
 
-        foreach (var ((layer, slot), (path, bytes)) in moved)
+        foreach (var ((layer, slot), (paths, bytes)) in moved)
         {
             token.ThrowIfCancellationRequested();
             ulong directory = layer.DirectoryReferences![slot];
             Accumulate(new(directory, layer.Directories[slot]), new(0, 0, 0, bytes));
-            Accumulate(new(directory, path), new(0, 0, bytes));
+            Accumulate(new(directory, paths[slot]), new(0, 0, bytes));
         }
         return changes;
 

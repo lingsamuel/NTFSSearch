@@ -19,3 +19,4 @@
 - [退出快照](exit-snapshot-0.7.0/README.md)和 [Zstd 压缩](exit-zstd-0.10.0/README.md)
 - [空间分析](space-analysis-0.8.0/README.md)和 [目录大小统计](search-folder-sizes-0.15.0/README.md)
 - [空间变化缓存与归档](space-growth-0.26.0/README.md)
+- [常驻父路径和目录大小统计](resident-index-0.30.4/README.md)

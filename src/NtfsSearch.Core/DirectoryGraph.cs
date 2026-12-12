@@ -22,6 +22,8 @@ internal sealed class DirectoryGraph : IEnumerable<KeyValuePair<ulong, LiveVolum
         stale = null;
         var graph = new DirectoryGraph(baseline, ImmutableDictionary<ulong, LiveVolumeIndex.DirectoryNode>.Empty);
         var anchors = graph.Overrides.ToBuilder();
+        Span<char> parentBuffer = stackalloc char[DirectoryPaths.ScratchLength];
+        Span<char> pathBuffer = stackalloc char[DirectoryPaths.ScratchLength];
         for (int d = 0; d < baseline.Directories.Length; d++)
         {
             if ((d & 65535) == 0) token.ThrowIfCancellationRequested();
@@ -32,8 +34,8 @@ internal sealed class DirectoryGraph : IEnumerable<KeyValuePair<ulong, LiveVolum
                 anchors.Add(reference, new(0, ReadOnlyMemory<char>.Empty, baseline.Directories[d]));
                 continue;
             }
-            string parent = baseline.Directories[baseline.Records[row].Directory];
-            var path = baseline.Directories[d].AsSpan();
+            var parent = baseline.Directories.Get(baseline.Records[row].Directory, parentBuffer);
+            var path = baseline.Directories.Get(d, pathBuffer);
             if (path.Length != parent.Length + node.Name.Length + 1 || !path.StartsWith(parent, StringComparison.Ordinal)
                 || !path[parent.Length..^1].SequenceEqual(node.Name.Span))
                 (stale ??= []).Add(reference);

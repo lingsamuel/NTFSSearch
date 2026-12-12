@@ -50,7 +50,7 @@ public class SortPermutationTests
         selection.UpdateOwners(new HashSet<object> { hidden.SortSource });
         Assert.Same(order, hidden.ResolveSortOrder(SortField.Path, default, selection).Order);
 
-        var moved = hidden.WithView(null, [@"C:\third\", @"C:\second\"], default);
+        var moved = hidden.WithView(null, hidden.Directories.WithChanges([(0, @"C:\third\"), (1, @"C:\second\")]), default);
         selection.UpdateOwners(new HashSet<object> { moved.SortSource });
         Assert.Same(original, moved.IdentitySource);
         Assert.False(selection.Contains(original));
@@ -154,7 +154,7 @@ public class SortPermutationTests
                     i % 5 == 0 ? null : random.Next(8), i % 7 == 0 ? null : random.Next(8));
             var original = builder.Build();
             CheckOracle(original);
-            var directories = original.Directories.Select(d => d.Replace("old", "zzzz", StringComparison.Ordinal)).ToArray();
+            var directories = original.Directories.WithChanges(original.Directories.Select((d, slot) => (slot, d.Replace("old", "zzzz", StringComparison.Ordinal))).ToList());
             var changed = original.WithView(null, directories, default);
             Assert.True(changed.HasOrderCorrections);
             CheckOracle(changed);

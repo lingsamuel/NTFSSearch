@@ -24,9 +24,9 @@ internal sealed partial class SpaceUsageIndex
         }
         foreach (ulong id in filter.Directories)
         {
-            var folder = folders[id];
-            if (!IsExcluded(folder.Parent, filter))
-                Deduct(folder.Parent, folder.Usage);
+            ref var node = ref Node(folders[id]);
+            if (!IsExcluded(node.Parent, filter))
+                Deduct(node.Parent, node.Usage);
         }
         foreach (var entry in exclusions)
         {
@@ -36,7 +36,7 @@ internal sealed partial class SpaceUsageIndex
             if (separator < 2) continue;
             string parentPath = entry.Path[..(separator + 1)];
             if (FindDirectory(parentPath, token, exactOnly: true).Id is not ulong parentId) continue;
-            var parent = parentId == 0 ? root : folders[parentId];
+            var parent = parentId == 0 ? Root : folders[parentId];
             if (IsExcluded(parent, filter)) continue;
 
             var name = entry.Path.AsSpan(separator + 1);
@@ -46,10 +46,10 @@ internal sealed partial class SpaceUsageIndex
         }
         return filter;
 
-        void Deduct(Folder? folder, Usage amount)
+        void Deduct(int folder, Usage amount)
         {
-            for (; folder is not null; folder = folder.Parent)
-                filter.Totals[folder.Id] = filter.Totals.GetValueOrDefault(folder.Id) + amount;
+            for (; folder != 0; folder = Node(folder).Parent)
+                filter.Totals[Node(folder).Id] = filter.Totals.GetValueOrDefault(Node(folder).Id) + amount;
         }
     }
 
@@ -83,11 +83,11 @@ internal sealed partial class SpaceUsageIndex
     internal bool IsExcluded(ulong id, Filter? filter) =>
         filter is not null && IsExcluded(folders.GetValueOrDefault(id), filter);
 
-    private static bool IsExcluded(Folder? folder, Filter filter)
+    private bool IsExcluded(int folder, Filter filter)
     {
         if (filter.Directories.Count == 0) return false;
-        for (; folder is not null; folder = folder.Parent)
-            if (filter.Directories.Contains(folder.Id)) return true;
+        for (; folder != 0; folder = Node(folder).Parent)
+            if (filter.Directories.Contains(Node(folder).Id)) return true;
         return false;
     }
 }

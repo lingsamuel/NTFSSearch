@@ -122,7 +122,7 @@ public sealed partial class LiveVolumeIndex
         }
         var resolved = new Dictionary<ulong, string?>();
         var next = new List<SearchIndex>();
-        Action<SearchIndex, int, string>? movedFile = changedDirectories.Count > 0 && SpaceChanges is { } batch
+        Action<SearchIndex, int, DirectoryPaths>? movedFile = changedDirectories.Count > 0 && SpaceChanges is { } batch
             ? batch.MoveFile : null;
         foreach (var layer in layers)
         {
@@ -141,7 +141,7 @@ public sealed partial class LiveVolumeIndex
                 foreach (int id in layer.FindFileRows(file.FileReference)) Hide(id);
             foreach (ulong reference in replaced)
                 foreach (int id in layer.FindFileRows(reference)) Hide(id);
-            string[] directories = layer.Directories;
+            var directories = layer.Directories;
             if (changedDirectories.Count > 0)
             {
                 directories = UpdateDirectoryPaths(layer, graph, changedDirectories, resolved, token, out var deleted);
@@ -226,11 +226,13 @@ public sealed partial class LiveVolumeIndex
     }
 
     // 初扫校正和实时移动共用同一规则。按旧图中的祖先身份找出受影响的槽，再按最终关系解析。
-    private string[] UpdateDirectoryPaths(SearchIndex layer, DirectoryGraph graph, HashSet<ulong> changed,
+    private DirectoryPaths UpdateDirectoryPaths(SearchIndex layer, DirectoryGraph graph, HashSet<ulong> changed,
         Dictionary<ulong, string?> resolved, CancellationToken token, out bool[]? deleted)
     {
         deleted = null;
         var paths = layer.Directories;
+        List<(int, string)> changes = [];
+        Span<char> scratch = stackalloc char[DirectoryPaths.ScratchLength];
         for (int d = 0; d < paths.Length; d++)
         {
             if ((d & 4095) == 0) token.ThrowIfCancellationRequested();
@@ -242,13 +244,9 @@ public sealed partial class LiveVolumeIndex
                 deleted ??= new bool[paths.Length];
                 deleted[d] = true;
             }
-            else if (path != paths[d])
-            {
-                if (ReferenceEquals(paths, layer.Directories)) paths = (string[])paths.Clone();
-                paths[d] = path;
-            }
+            else if (!paths.Get(d, scratch).SequenceEqual(path)) changes.Add((d, path));
         }
-        return paths;
+        return paths.WithChanges(changes);
     }
 
     private static string? ResolveDirectory(ulong reference, DirectoryGraph graph,

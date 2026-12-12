@@ -6,6 +6,65 @@ namespace NtfsSearch.Tests;
 public class IndexMemoryTests
 {
     [Fact]
+    public void HistoryUsesOnePathPerMovedDirectoryEvenWithManyFiles()
+    {
+        const int count = 8192;
+        var builder = new IndexBuilder(count + 1, false, precomputeSort: false);
+        builder.Add(@"C:\", "from", isDirectory: true, fileReference: 10, parentReference: 5);
+        for (int id = 0; id < count; id++)
+            builder.Add(@"C:\from\", $"file{id}", 20, fileReference: (ulong)(id + 100), parentReference: 10);
+        var live = new LiveVolumeIndex(builder.Build(), new(1, 0)) { SpaceChanges = new() };
+        var before = live.Layers;
+        string name = new('r', 160);
+        var change = new LiveTransaction(new(1, 0), new(1, 1), [new(10, true, [new(5, @"C:\", name)])]);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        live.Apply(change);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        var changes = live.SpaceChanges.Measure(before, live.Layers);
+        Assert.Equal(count * 20, changes[new(10, @"C:\from\")].MovedOut);
+        Assert.Equal(count * 20, changes[new(10, $@"C:\{name}\")].MovedIn);
+        Assert.True(allocated < 512 * 1024, $"目录移动分配了 {allocated:N0} 字节。");
+    }
+
+    [Fact]
+    public void MixedParentPathsKeepTextAndOrderingWithoutRetainingUtf16ForAscii()
+    {
+        const int count = 4096;
+        var builder = new IndexBuilder(count);
+        var expected = new List<string>();
+        long chars = 0;
+        for (int i = 0; i < count; i++)
+        {
+            string part = i % 17 == 0 ? "文\ud800" : i % 2 == 0 ? "[Temp]" : "aBC";
+            string parent = $@"C:\{part}\{new string('x', i == 257 ? 33000 : 180)}\g{i:D4}\";
+            chars += parent.Length;
+            builder.Add(parent, "Test.txt");
+            expected.Add(parent + "Test.txt");
+        }
+        var index = builder.Build();
+        Assert.Equal(expected.Order(StringComparer.OrdinalIgnoreCase),
+            index.Search("", SortField.Path, limit: count).Rows.Select(row => row.FullPath));
+        Assert.Equal(expected[257], Assert.Single(index.Search(@"g0257\te").Rows).FullPath);
+        Assert.Equal(expected[17], Assert.Single(index.Search("文\ud800 g0017").Rows).FullPath);
+        Assert.True(index.Statistics.EstimatedDirectoryBytes < chars * 3 / 2,
+            $"{chars:N0} 个字符的父路径占用了 {index.Statistics.EstimatedDirectoryBytes:N0} 字节。");
+    }
+
+    [Fact]
+    public void DirectoryAggregationDoesNotAllocateAnotherCopyOfTheParentPaths()
+    {
+        const int count = 32768;
+        var index = DirectoryBaseline(count, 120, fileSize: 17);
+        var start = GC.GetAllocatedBytesForCurrentThread();
+        var usage = SpaceUsageIndex.Create(@"C:\", [index], includeFileRows: false);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.True(usage.Contains(100));
+        Assert.True(usage.Contains(count + 99));
+        Assert.Equal(count * 17, usage.DirectorySize(5));
+        Assert.True(allocated < count * 172L, $"汇总 {count} 个目录共分配 {allocated:N0} 字节。");
+    }
+
+    [Fact]
     public void MeasuringOneMoveDoesNotAllocateTotalsForUnrelatedDirectories()
     {
         var original = DirectoryBaseline(20000);
@@ -100,7 +159,7 @@ public class IndexMemoryTests
         if (!rename) Assert.Same(baseline.Directories, live.Layers[0].Directories);
         for (int d = 0; d < baseline.Directories.Length; d++)
             if (!baseline.Directories[d].Contains("directory00000", StringComparison.Ordinal))
-                Assert.Same(baseline.Directories[d], live.Layers[0].Directories[d]);
+                Assert.True(baseline.Directories.SharesSlot(live.Layers[0].Directories, d));
     }
 
     [Fact]
@@ -116,7 +175,7 @@ public class IndexMemoryTests
             var restored = LiveVolumeIndex.LoadCheckpoint(baseline, Path.Combine(dir, "current"));
             for (int d = 0; d < baseline.Directories.Length; d++)
                 if (baseline.Directories[d] == restored.Layers[0].Directories[d])
-                    Assert.Same(baseline.Directories[d], restored.Layers[0].Directories[d]);
+                    Assert.True(baseline.Directories.SharesSlot(restored.Layers[0].Directories, d));
             Assert.Equal(live.Layers[0].GetRow(1).FullPath, restored.Layers[0].GetRow(1).FullPath);
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
@@ -146,7 +205,7 @@ public class IndexMemoryTests
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
 
-    private static SearchIndex DirectoryBaseline(int directories, int padding = 0)
+    private static SearchIndex DirectoryBaseline(int directories, int padding = 0, long? fileSize = null)
     {
         var builder = new IndexBuilder(directories * 2);
         for (int i = 0; i < directories; i++)
@@ -154,7 +213,7 @@ public class IndexMemoryTests
             string name = $"directory{i:D5}" + new string('x', padding);
             ulong reference = (ulong)(100 + i);
             builder.Add(@"C:\", name, isDirectory: true, fileReference: reference, parentReference: 5);
-            builder.Add(@"C:\" + name + @"\", "file.txt", fileReference: (ulong)(directories + 100 + i), parentReference: reference);
+            builder.Add(@"C:\" + name + @"\", "file.txt", fileSize, fileReference: (ulong)(directories + 100 + i), parentReference: reference);
         }
         return builder.Build();
     }

@@ -485,7 +485,7 @@ public class LiveIndexTests
             Catalog(live).Search("child", SortField.Path).Rows.Select(row => row.FullPath));
         for (int d = 0; d < baseline.Directories.Length; d++)
             if (baseline.Directories[d] is @"C:\aa\" or @"C:\zz\")
-                Assert.Same(baseline.Directories[d], live.Layers[0].Directories[d]);
+                Assert.True(baseline.Directories.SharesSlot(live.Layers[0].Directories, d));
     }
 
     [Theory]

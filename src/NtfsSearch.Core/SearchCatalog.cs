@@ -278,10 +278,11 @@ public sealed class SearchCatalog
                         failed |= sizes is { Length: 0 };
                     }
                     var order = sizes is { Length: > 0 } && sizes[layer].HasKnownDirectories ? sizes[layer] : null;
-                    bool cold = selection is not null && !index.PrecomputeSort && query.RequiresFullOrder
+                    // 稀疏命中也要在第一次读取时排序。它不占用全列缓存，也不改变 HTTP 冷排序期限。
+                    bool needsSort = !query.RequiresFullOrder || selection is not null && !index.PrecomputeSort
                         && (!index.IsSortCached(selection) || order is not null && !order.IsPrecomputed(selection));
                     var cursor = new Cursor(volume, layer, query.Ids(sort, descending, cancellationToken, order, selection, beforeColdSort).GetEnumerator(),
-                        sizes, order, cold);
+                        sizes, order, needsSort);
                     cursors.Add(cursor);
                 }
             }
@@ -324,21 +325,21 @@ public sealed class SearchCatalog
 
     private static void InitializeCursors(List<Cursor> cursors, PriorityQueue<Cursor, Priority> queue, CancellationToken token)
     {
-        List<Cursor>? cold = null;
+        List<Cursor>? pending = null;
         foreach (var cursor in cursors)
         {
-            if (cursor.Cold) (cold ??= []).Add(cursor);
+            if (cursor.NeedsSort) (pending ??= []).Add(cursor);
             else if (cursor.Ids.MoveNext()) queue.Enqueue(cursor, cursor.Priority);
         }
-        if (cold is null) return;
-        if (cold.Count == 1) cold[0].Ready = cold[0].Ids.MoveNext();
+        if (pending is null) return;
+        if (pending.Count == 1) pending[0].Ready = pending[0].Ids.MoveNext();
         else
         {
-            // 卷独立排序，可以并行得到首个候选。查询量小或已缓存时沿用同步归并路径。
-            Parallel.ForEach(cold, new ParallelOptions { CancellationToken = token,
+            // 各层独立准备首个候选，队列仍由调用线程按原顺序归并。
+            Parallel.ForEach(pending, new ParallelOptions { CancellationToken = token,
                 MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8) }, cursor => cursor.Ready = cursor.Ids.MoveNext());
         }
-        foreach (var cursor in cold)
+        foreach (var cursor in pending)
             if (cursor.Ready) queue.Enqueue(cursor, cursor.Priority);
     }
 
@@ -373,14 +374,14 @@ public sealed class SearchCatalog
     }
 
     private sealed class Cursor(PublishedSearchVolume volume, int layer, IEnumerator<int> ids,
-        DirectorySizeOrder[]? sortSizes, DirectorySizeOrder? directorySizes, bool cold)
+        DirectorySizeOrder[]? sortSizes, DirectorySizeOrder? directorySizes, bool needsSort)
     {
         public PublishedSearchVolume Volume { get; } = volume;
         public int Layer { get; } = layer;
         public SearchIndex Index { get; } = volume.Layers[layer];
         public IEnumerator<int> Ids { get; } = ids;
         public DirectorySizeOrder[]? SortSizes { get; } = sortSizes;
-        public bool Cold { get; } = cold;
+        public bool NeedsSort { get; } = needsSort;
         public bool Ready { get; set; }
         public Priority Priority => new(Volume.Id, Index, Ids.Current, directorySizes);
     }

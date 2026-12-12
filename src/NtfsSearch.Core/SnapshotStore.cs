@@ -45,10 +45,11 @@ public static class SnapshotStore
             writer.Write(index.Names.Count);
             writer.Write(index.BigSizes.Length);
             writer.Write(index.Names.AsciiChunks.Count); writer.Write(index.Names.AsciiLastUsed);
-            foreach (string directory in index.Directories)
+            Span<char> buffer = stackalloc char[DirectoryPaths.ScratchLength];
+            for (int slot = 0; slot < index.Directories.Length; slot++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                WriteUtf16(writer, directory);
+                WriteUtf16(writer, index.Directories.Get(slot, buffer));
             }
             WriteArray<ulong>(crypto, index.Names.Descriptors, cancellationToken);
             foreach (char[] chunk in index.Names.Chunks)
@@ -175,16 +176,17 @@ public static class SnapshotStore
         int bigSizeCount = compact ? ReadCount(reader, payload - stream.Position, sizeof(long)) : 0;
         int asciiChunks = compact ? ReadCount(reader, payload - stream.Position, 4) : 0;
         int asciiLastUsed = compact ? ReadCount(reader, NameArena.ChunkChars, 1) : 0;
-        var directories = new string[directoryCount];
+        var directories = new DirectoryPaths.Builder();
         for (int i = 0; i < directoryCount; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             int chars = ReadCount(reader, payload - stream.Position, 2);
             if (chars > 32768) throw new InvalidDataException("快照目录路径过长。");
             if (chars == 0) throw new InvalidDataException("快照目录格式错误。");
-            directories[i] = string.Create(chars, stream,
+            var pathText = string.Create(chars, stream,
                 static (span, source) => ReadUtf16(source, span));
-            if (directories[i][^1] != '\\') throw new InvalidDataException("快照目录格式错误。");
+            directories.Add(pathText);
+            if (pathText[^1] != '\\') throw new InvalidDataException("快照目录格式错误。");
         }
         var arena = new NameArena { LastUsed = lastUsed, AsciiLastUsed = asciiLastUsed };
         if (compact) { arena.Descriptors = ReadArray<ulong>(stream, nameCount, payload, cancellationToken); arena.Count = nameCount; }
@@ -360,7 +362,7 @@ public static class SnapshotStore
             }
         }
         if (stream.Position != payload) throw new InvalidDataException("快照包含多余数据。");
-        var index = new SearchIndex(arena, records, directories, cancellationToken, progress, orders, known, references, parents,
+        var index = new SearchIndex(arena, records, directories.Build(), cancellationToken, progress, orders, known, references, parents,
             bigSizes: bigSizes, creationTimes: creationTimes, knownCreationTimes: knownCreationTimes,
             sizeCodes: sizeCodes, modifiedTimes: modifiedTimes, metadata: metadata, precomputeSort: precomputeSort,
             availableMetadata: hasCreation ? IndexMetadata.All : IndexMetadata.FileSize | IndexMetadata.ModifiedTime);

@@ -214,7 +214,7 @@ public class CompactIndexTests
             LegacySnapshotFixture.Write(builder.Build(), path);
             var original = SnapshotStore.Load(path);
             Assert.NotNull(original.CheckpointFingerprint);
-            var changed = original.WithView(null, [@"D:\"], default);
+            var changed = original.WithView(null, original.Directories.WithChanges([(0, @"D:\")]), default);
             SnapshotStore.Save(changed, path);
             var restored = SnapshotStore.Load(path);
             Assert.Equal(@"D:\one", restored.GetRow(0).FullPath);

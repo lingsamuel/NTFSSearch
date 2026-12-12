@@ -151,7 +151,7 @@ public sealed class LiveSortTests
         var hidden = original.WithView([1UL], original.Directories, default);
         catalog.Publish("C", hidden);
         Assert.True(catalog.SortIsPrecomputed(SortField.Path));
-        var renamedDirectories = hidden.Directories.Select(path => @"C:\new\" + path[3..]).ToArray();
+        var renamedDirectories = hidden.Directories.WithChanges(hidden.Directories.Select((path, slot) => (slot, @"C:\new\" + path[3..])).ToList());
         var replaced = hidden.WithView([1UL], renamedDirectories, default);
         catalog.Publish("C", replaced);
         Assert.False(catalog.SortIsPrecomputed(SortField.Path));
@@ -187,7 +187,7 @@ public sealed class LiveSortTests
         catalog.Publish("C", original);
         catalog.SetPrecomputeSort(true);
         catalog.WarmSorts(default);
-        var renamed = original.Directories.Select(path => path == oldPath ? newPath : path).ToArray();
+        var renamed = original.Directories.WithChanges(original.Directories.Select((path, slot) => (slot, path == oldPath ? newPath : path)).ToList());
         var moved = original.WithView(null, renamed, default);
         catalog.Publish("C", moved);
         var expected = oracle.Build();

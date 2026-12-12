@@ -23,7 +23,7 @@ public class IndexFingerprintTests
         b.ModifiedTimes![0] = long.MaxValue;
         Assert.Equal(IndexFingerprint.Canonical(a, default), IndexFingerprint.Canonical(b, default));
         Assert.Equal(IndexFingerprint.Canonical(a, default), IndexFingerprint.Canonical(
-            a.WithView([1UL], [@"C:\moved\"], default), default));
+            a.WithView([1UL], a.Directories.WithChanges([(0, @"C:\moved\")]), default), default));
     }
 
     [Fact]

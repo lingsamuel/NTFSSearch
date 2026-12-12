@@ -123,8 +123,7 @@ public sealed class SearchFolderSizeTests
         int second = Assert.Single(index.FindFileRows(20));
         Assert.Equal(new[] { first, second }, original.Ordered(false, default, selection));
 
-        var directories = (string[])index.Directories.Clone();
-        directories[index.Records[first].Directory] = @"C:\gamma\";
+        var directories = index.Directories.WithChanges([(index.Records[first].Directory, @"C:\gamma\")]);
         var updated = Assert.Single(aggregation.Update([index.WithView(null, directories, default)], default));
         Assert.Equal(new[] { second, first }, updated.Ordered(false, default, selection));
 

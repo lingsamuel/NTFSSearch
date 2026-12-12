@@ -245,6 +245,7 @@ public static class ExitSnapshotStore
 
         // 只为实际有可见子项的目录分配编号。各层同一父目录共享定义，行仅引用编号。
         var scratch = new char[255];
+        var pathBuffer = new char[DirectoryPaths.ScratchLength];
         ulong recordNumber = 0;
         LiveVolumeIndex.MergeRows(snapshot.Layers, token, (layer, row, directory, first) =>
         {
@@ -253,7 +254,7 @@ public static class ExitSnapshotStore
             if (first)
             {
                 writer.Write(layer.DirectoryReferences![record.Directory]);
-                WriteText(writer, layer.Directories[record.Directory], ascii);
+                WriteText(writer, layer.Directories.Get(record.Directory, pathBuffer), ascii);
             }
 
             // MFT 槽号已按升序归并，通常只需一个字节记录增量，高位代际单独存储。

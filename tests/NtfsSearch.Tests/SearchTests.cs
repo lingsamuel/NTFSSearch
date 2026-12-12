@@ -6,6 +6,27 @@ namespace NtfsSearch.Tests;
 public class SearchTests
 {
     [Fact]
+    public void LargePathScanPreservesBoundariesAndIndependentQueries()
+    {
+        const int count = 131075;
+        var builder = new IndexBuilder(count, false, precomputeSort: false);
+        for (int i = 0; i < count; i++)
+            builder.Add($@"C:\{(i % 2 == 0 ? "Test" : "测试")}\part{i}\", "report.txt");
+        var index = builder.Build();
+        Parallel.Invoke(
+            () => Assert.Equal((count + 1) / 2, index.Search("test part report", limit: 0).TotalCount),
+            () => Assert.Equal(count / 2, index.Search("测试 report", limit: 0).TotalCount),
+            () =>
+            {
+                foreach (int i in new[] { 0, 32767, 32768, 65535, 65536, count - 1 })
+                {
+                    var row = Assert.Single(index.Search($@"txt part{i}\rep", matchPath: false).Rows);
+                    Assert.Equal(i, row.Id);
+                }
+            });
+    }
+
+    [Fact]
     public void WordLimitIsIndependentOfReadyVolumes()
     {
         var catalog = new SearchCatalog();

@@ -7,7 +7,7 @@ internal sealed class DirectorySizeOrder
 {
     private static readonly Int128 Unknown = -1;
     private readonly int[] directoryRows;
-    private readonly string[] baselinePaths;
+    private readonly DirectoryPaths baselinePaths;
     private readonly Int128[] sizes;
     private readonly int baselineKnownCount;
     private readonly int knownCount;
@@ -109,7 +109,7 @@ internal sealed class DirectorySizeOrder
                 if ((slot & 4095) == 0) usage.Checkpoint(token);
                 int id = directoryRows[slot];
                 int parent = index.Records[id].Directory;
-                if (index.Directories[parent] != Index.Directories[parent]) affected.Add(id);
+                if (!index.Directories.SamePath(Index.Directories, parent)) affected.Add(id);
             }
             pathsChanged = affected.Count != 0;
         }
@@ -148,7 +148,7 @@ internal sealed class DirectorySizeOrder
             Int128 previous = overrides.TryGetValue(id, out var changed) ? changed : baseline;
             if ((previous == Unknown) != (bytes == Unknown)) known += bytes == Unknown ? -1 : 1;
             int parent = index.Records[id].Directory;
-            if (bytes == baseline && (bytes == Unknown || index.Directories[parent] == baselinePaths[parent]))
+            if (bytes == baseline && (bytes == Unknown || index.Directories.SamePath(baselinePaths, parent)))
                 next.Remove(id);
             else
             {

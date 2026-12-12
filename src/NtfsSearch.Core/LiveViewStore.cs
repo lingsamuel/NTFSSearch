@@ -28,6 +28,7 @@ internal static class LiveViewStore
             writer.Write(live.Position is not null);
             if (live.Position is { } position) { writer.Write(position.JournalId); writer.Write(position.NextUsn); }
             writer.Write(layers.Count);
+            Span<char> buffer = stackalloc char[DirectoryPaths.ScratchLength];
             for (int i = 0; i < layers.Count; i++)
             {
                 var layer = layers[i];
@@ -36,7 +37,11 @@ internal static class LiveViewStore
                 writer.Write(layer.HiddenRows is not null);
                 if (layer.HiddenRows is { } hidden) WriteArray(stream, hidden, token);
                 writer.Write(layer.Directories.Length);
-                foreach (string directory in layer.Directories) { token.ThrowIfCancellationRequested(); WriteText(writer, stream, directory); }
+                for (int d = 0; d < layer.Directories.Length; d++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    WriteText(writer, stream, layer.Directories.Get(d, buffer));
+                }
             }
             writer.Write(live.DirectoryGraph.Count);
             foreach (var (reference, node) in live.DirectoryGraph)
@@ -73,6 +78,7 @@ internal static class LiveViewStore
         if (count == 0) throw new InvalidDataException("检查点缺少基线。");
         var layers = new SearchIndex[count];
         var textBuffer = new char[32768];
+        Span<char> pathBuffer = stackalloc char[DirectoryPaths.ScratchLength];
         for (int i = 0; i < count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -88,14 +94,16 @@ internal static class LiveViewStore
                 throw new InvalidDataException("检查点可见性位图越界。");
             int directories = Count(reader, payload - stream.Position, 4);
             if (directories != layer.Directories.Length) throw new InvalidDataException("检查点目录覆盖长度不符。");
-            var paths = new string[directories]; bool changed = false;
+            List<(int, string)> changes = [];
             for (int d = 0; d < directories; d++)
             {
-                token.ThrowIfCancellationRequested(); paths[d] = ReadText(reader, stream, payload, textBuffer, layer.Directories[d]);
-                if (paths[d].Length == 0 || paths[d][^1] != '\\') throw new InvalidDataException("检查点目录路径无效。");
-                changed |= paths[d] != layer.Directories[d];
+                token.ThrowIfCancellationRequested();
+                var text = textBuffer.AsSpan(0, TextLength(reader, stream, payload));
+                stream.ReadExactly(MemoryMarshal.AsBytes(text));
+                if (text.IsEmpty || text[^1] != '\\') throw new InvalidDataException("检查点目录路径无效。");
+                if (!layer.Directories.Get(d, pathBuffer).SequenceEqual(text)) changes.Add((d, new string(text)));
             }
-            layers[i] = layer.WithView(hidden, changed ? paths : layer.Directories, token, i == 0 ? null : id);
+            layers[i] = layer.WithView(hidden, layer.Directories.WithChanges(changes), token, i == 0 ? null : id);
         }
         int nodes = Count(reader, payload - stream.Position, 22);
         var graph = DirectoryGraph.Create(baseIndex, token);
@@ -151,6 +159,7 @@ internal static class LiveViewStore
         if (reader.ReadBoolean()) stream.Position += 16;
         int count = Count(reader, payload - stream.Position, 1);
         var textBuffer = new char[32768];
+        Span<char> pathBuffer = stackalloc char[DirectoryPaths.ScratchLength];
         for (int i = 0; i < count; i++)
         {
             string id = ReadText(reader, stream, payload, textBuffer);

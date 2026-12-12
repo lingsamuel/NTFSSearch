@@ -8,6 +8,27 @@ public sealed class SpaceUsageTests
     private const string Root = @"C:\";
 
     [Fact]
+    public void MissingParentUsesTheFirstVisibleLinkAndDropsItsPathAfterDeletion()
+    {
+        var builder = new IndexBuilder(3, false, precomputeSort: false);
+        builder.Add(@"C:\old\", "hidden", 5, fileReference: 11, parentReference: 10);
+        builder.Add(@"C:\live\", "data", 12, fileReference: 12, parentReference: 10);
+        var index = builder.Build();
+        var visible = index.WithView([1UL], index.Directories, default);
+        var usage = SpaceUsageIndex.Create(Root, [visible]);
+        Assert.Equal(@"C:\live\data", Assert.Single(usage.Read(10, 1).Children).Path);
+        usage = usage.Update([index.WithView([3UL], index.Directories, default)]);
+        Assert.False(usage.Contains(10));
+
+        var next = new IndexBuilder();
+        next.Add(@"C:\new\", "item", 21, fileReference: 31, parentReference: 30);
+        usage = usage.Update([index.WithView([3UL], index.Directories, default), next.Build()]);
+        Assert.Equal(@"C:\new\item", Assert.Single(usage.Read(30, 1).Children).Path);
+        Assert.Equal(21, usage.Read(0, 1).Bytes);
+        Assert.Null(usage.FindDirectory(@"C:\live").Id);
+    }
+
+    [Fact]
     public void ReplacedExclusionsFindEveryParentSlotIncludingZeroAndUnknownSizes()
     {
         var builder = new IndexBuilder(5, false, precomputeSort: false);

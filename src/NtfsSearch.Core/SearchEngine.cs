@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
 
@@ -66,8 +65,9 @@ public sealed partial class SearchIndex
         {
             if (terms.Length > 0 && terms[0].Name.Length > 0)
                 memo = Names.TryRentWorkspace(terms[0].Name, terms[0].PrefixLength != 0);
-            void Scan(int from, int to)
+            void Scan(int startRow, int endRow)
             {
+                int from = startRow / 64, to = (int)(((long)endRow + 63) / 64);
                 Span<char> scratch = stackalloc char[255];
                 var extensionLookup = extensions?.GetAlternateLookup<ReadOnlySpan<char>>();
                 long local = 0;
@@ -105,10 +105,7 @@ public sealed partial class SearchIndex
                 }
                 Interlocked.Add(ref total, local);
             }
-            if (Count < 100_000) Scan(0, words);
-            else Parallel.ForEach(Partitioner.Create(0, words, 512),
-                new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) },
-                range => Scan(range.Item1, range.Item2));
+            SearchQuery.ScanRanges(Count, cancellationToken, Scan);
 
             cancellationToken.ThrowIfCancellationRequested();
             return new(this, bits, total);

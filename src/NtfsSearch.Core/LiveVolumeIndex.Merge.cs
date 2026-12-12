@@ -4,6 +4,14 @@ public sealed partial class LiveVolumeIndex
 {
     private static readonly Comparer<ulong> ReferenceOrder = Comparer<ulong>.Create(SearchIndex.CompareReference);
 
+    // 跨层可能有相同身份和不同拼写。仅在身份相同时查原文，避免合并或退出时常驻全卷解码文本。
+    private readonly record struct MergeDirectory(ulong Reference, DirectoryPaths Paths, int Slot)
+    {
+        public bool Equals(MergeDirectory other) => Reference == other.Reference
+            && Paths.TextEquals(Slot, other.Paths, other.Slot);
+        public override int GetHashCode() => Reference.GetHashCode();
+    }
+
     private static SearchIndex Merge(IReadOnlyList<SearchIndex> indexes, CancellationToken token)
     {
         var builder = new IndexBuilder(indexes.Sum(index => index.VisibleCount), fixedSize: true, indexes[0].Metadata, indexes[0].PrecomputeSort);
@@ -22,7 +30,7 @@ public sealed partial class LiveVolumeIndex
     internal static void MergeRows(IReadOnlyList<SearchIndex> layers, CancellationToken token,
         Action<SearchIndex, int, int, bool> visit)
     {
-        var directories = new Dictionary<(ulong Reference, string Path), int>();
+        var directories = new Dictionary<MergeDirectory, int>();
         var directoryIds = layers.Select(layer => new int[layer.Directories.Length]).ToArray();
         var queue = new PriorityQueue<(int Layer, int Row), ulong>(layers.Count, ReferenceOrder);
         for (int i = 0; i < layers.Count; i++)
@@ -46,7 +54,7 @@ public sealed partial class LiveVolumeIndex
                 bool first = false;
                 if (cached == 0)
                 {
-                    var key = (layer.DirectoryReferences![slot], layer.Directories[slot]);
+                    var key = new MergeDirectory(layer.DirectoryReferences![slot], layer.Directories, slot);
                     int id = directories.Count;
                     first = directories.TryAdd(key, id);
                     if (!first) id = directories[key];

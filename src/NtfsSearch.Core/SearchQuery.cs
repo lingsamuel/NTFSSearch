@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 
 namespace NtfsSearch.Core;
@@ -45,26 +46,49 @@ internal sealed class SearchQuery
         }
     }
 
-    internal byte[]?[] MatchDirectories(string[] directories, CancellationToken token)
+    internal byte[]?[] MatchDirectories(DirectoryPaths directories, CancellationToken token)
     {
         var states = new byte[]?[Terms.Length];
+        bool needsPaths = false;
         for (int i = 0; i < Terms.Length; i++)
         {
-            int length = Predicates[i].PrefixLength;
             // 仅名称条件不访问父目录。显式路径仍需检查完整命中或跨越目录和文件名的匹配。
-            if (!matchPath && length == 0) continue;
-            var prefix = Terms[i].AsSpan(0, length);
-            var matches = states[i] = new byte[directories.Length];
-            for (int d = 0; d < directories.Length; d++)
+            if (!matchPath && Predicates[i].PrefixLength == 0) continue;
+            needsPaths = true;
+            states[i] = new byte[directories.Length];
+        }
+        if (!needsPaths) return states;
+        ScanRanges(directories.Length, token, Match);
+        return states;
+
+        // 各段只写自己的槽位，并独占栈缓冲。同一路径只展开一次，供所有搜索词使用。
+        void Match(int start, int end)
+        {
+            Span<char> scratch = stackalloc char[DirectoryPaths.ScratchLength];
+            for (int d = start; d < end; d++)
             {
                 if ((d & 4095) == 0) token.ThrowIfCancellationRequested();
-                if (directories[d].Contains(Terms[i], StringComparison.OrdinalIgnoreCase)) matches[d] = 1;
-                else if (length != 0)
-                    matches[d] = directories[d].AsSpan().EndsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                        ? (byte)2 : (byte)3;
+                var path = directories.Get(d, scratch);
+                for (int i = 0; i < Terms.Length; i++)
+                {
+                    if (states[i] is not { } matches) continue;
+                    int length = Predicates[i].PrefixLength;
+                    if (path.Contains(Terms[i], StringComparison.OrdinalIgnoreCase)) matches[d] = 1;
+                    else if (length != 0)
+                        matches[d] = path.EndsWith(Terms[i].AsSpan(0, length), StringComparison.OrdinalIgnoreCase)
+                            ? (byte)2 : (byte)3;
+                }
             }
         }
-        return states;
+    }
+
+    // 目录和索引行顺序分两阶段扫描。沿用每段 512 个位图字的分区，避免多个线程写同一个字。
+    internal static void ScanRanges(int count, CancellationToken token, Action<int, int> scan)
+    {
+        if (count < 100_000) scan(0, count);
+        else Parallel.ForEach(Partitioner.Create(0, count, 512 * 64),
+            new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) },
+            range => scan(range.Item1, range.Item2));
     }
 
     public static string[] Parse(string text)

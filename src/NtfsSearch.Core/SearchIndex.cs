@@ -20,7 +20,7 @@ public sealed partial class SearchIndex
     // 两列同时存在。独立位图标记缺失值，时间列保留完整的64位值域。
     internal readonly long[]? CreationTimes;
     internal readonly ulong[]? KnownCreationTimes;
-    internal readonly string[] Directories;
+    internal readonly DirectoryPaths Directories;
     private readonly SortPermutation[] orders = new SortPermutation[4];
     private readonly int[] knownCounts = new int[4];
     private int[][]? corrections;
@@ -85,8 +85,8 @@ public sealed partial class SearchIndex
         public IEnumerator<int> GetEnumerator() { for (int i = 0; i < count; i++) yield return start + i; }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
-    internal SearchIndex WithView(ulong[]? hidden, string[] directories, CancellationToken token, string? storageId = null,
-        Action<SearchIndex, int, string>? movedFile = null)
+    internal SearchIndex WithView(ulong[]? hidden, DirectoryPaths directories, CancellationToken token, string? storageId = null,
+        Action<SearchIndex, int, DirectoryPaths>? movedFile = null)
     {
         var view = new SearchIndex(Names, Records, directories, token, storedOrders: orders, storedKnown: knownCounts,
             fileReferences: FileReferences, directoryReferences: DirectoryReferences, hiddenRows: hidden, storageId: storageId ?? StorageId, bigSizes: BigSizes,
@@ -103,8 +103,8 @@ public sealed partial class SearchIndex
             var changed = new byte[directories.Length];
             for (int d = 0; d < changed.Length; d++)
             {
-                if (directories[d] != source.Directories[d]) changed[d] = SortChanged;
-                if (movedFile is not null && directories[d] != Directories[d]) changed[d] |= PathMoved;
+                if (!directories.SamePath(source.Directories, d)) changed[d] = SortChanged;
+                if (movedFile is not null && !directories.SamePath(Directories, d)) changed[d] |= PathMoved;
             }
             List<int>? affected = [];
             for (int id = 0; id < Count; id++)
@@ -114,7 +114,7 @@ public sealed partial class SearchIndex
                 byte flags = changed[slot];
                 if (flags == 0) continue;
                 if ((flags & PathMoved) != 0 && !Records[id].IsDirectory && view.IsVisible(id))
-                    movedFile!(this, id, directories[slot]);
+                    movedFile!(this, id, directories);
                 if (affected is null || (flags & SortChanged) == 0) continue;
                 // 大范围改名直接换用新基线，避免同时缓存两份接近整卷的排列。
                 if (!PrecomputeSort && affected.Count >= Count / 2)
@@ -162,7 +162,7 @@ public sealed partial class SearchIndex
         return view;
     }
 
-    internal SearchIndex(NameArena names, IndexRecord[] records, string[] directories,
+    internal SearchIndex(NameArena names, IndexRecord[] records, DirectoryPaths directories,
         CancellationToken cancellationToken, IProgress<string>? progress = null, SortPermutation[]? storedOrders = null, int[]? storedKnown = null,
         ulong[]? fileReferences = null, ulong[]? directoryReferences = null, ulong[]? hiddenRows = null, string? storageId = null, long[]? bigSizes = null,
         long[]? creationTimes = null, ulong[]? knownCreationTimes = null, uint[]? sizeCodes = null, long[]? modifiedTimes = null,
@@ -277,7 +277,7 @@ public sealed partial class SearchIndex
         ref readonly var r = ref Records[id];
         Span<char> scratch = stackalloc char[255];
         string name = Name(id, scratch).ToString();
-        return new(id, name, Directories[r.Directory] + name, HasSize(id) ? Size(id) : null,
+        return new(id, name, string.Concat(Directories.Get(r.Directory, stackalloc char[DirectoryPaths.ScratchLength]), name), HasSize(id) ? Size(id) : null,
             HasModified(id) ? Modified(id) : null, r.IsDirectory) { CreatedUtcTicks = CreatedUtcTicks(id) };
     }
 
@@ -286,7 +286,7 @@ public sealed partial class SearchIndex
             + (long)(SizeCodes?.Length ?? 0) * sizeof(uint) + (long)(ModifiedTimes?.Length ?? 0) * sizeof(long)
             + (long)(CreationTimes?.Length ?? 0) * sizeof(long) + (long)(KnownCreationTimes?.Length ?? 0) * sizeof(ulong),
         PrecomputeSort ? orders.Distinct<SortPermutation>(ReferenceEqualityComparer.Instance).Sum(a => a.StorageBytes) : 0,
-        Directories.Sum(p => (long)p.Length * sizeof(char) + 32));
+        Directories.StorageBytes);
 
     internal (SortPermutation Order, int Known) ResolveSortOrder(SortField field, CancellationToken token,
         SearchSortSelection? selection = null, Action? beforeColdSort = null)
@@ -453,8 +453,13 @@ public sealed partial class SearchIndex
     // 比较两个“父路径 + 名称”视图。父路径有前缀关系时继续跨边界比较，不能只按父目录排序。
     private static int ComparePath(SearchIndex left, int a, SearchIndex right, int b)
     {
-        scoped ReadOnlySpan<char> ap = left.Directories[left.Records[a].Directory], bp = right.Directories[right.Records[b].Directory];
-        Span<char> leftScratch = stackalloc char[255], rightScratch = stackalloc char[255];
+        int ad = left.Records[a].Directory, bd = right.Records[b].Directory;
+        if (left.Directories == right.Directories && ad == bd) return CompareNames(left, a, right, b);
+        // 每一侧只有耗尽父路径才会读取名称，两次解码可以共用同一份缓冲。
+        Span<char> leftScratch = stackalloc char[DirectoryPaths.ScratchLength];
+        Span<char> rightScratch = stackalloc char[DirectoryPaths.ScratchLength];
+        scoped ReadOnlySpan<char> ap = left.Directories.Get(ad, leftScratch);
+        scoped ReadOnlySpan<char> bp = right.Directories.Get(bd, rightScratch);
         bool nameLeftUsed = false, nameRightUsed = false;
         while (true)
         {

@@ -31,7 +31,7 @@ public class NamePredicateCacheTests
         Assert.Contains(prefix, value => value != 0); index.Names.ReturnWorkspace();
         var contains = index.Names.TryRentWorkspace("Read", false)!;
         Assert.All(contains, value => Assert.Equal(0, value)); index.Names.ReturnWorkspace();
-        var view = index.WithView([1UL], [@"C:\read\"], default);
+        var view = index.WithView([1UL], index.Directories.WithChanges([(0, @"C:\read\")]), default);
         Assert.Equal(4, view.Search("read").TotalCount);
         string[] queries = ["read", "other", "JPG", "孤\ud800", @"C:\r"];
         long[] totals = [2, 1, 1, 1, 2];

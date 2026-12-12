@@ -5,12 +5,9 @@ internal sealed record SpaceFolder(string Path, SpaceBreadcrumb[] Breadcrumbs, I
 internal sealed record SpaceBreadcrumb(ulong Id, string Name);
 internal sealed record SpaceItem(ulong? DirectoryId, string Name, string? Path, Int128 Bytes, long Count = 1, ulong? FileReference = null);
 
-// 一个后台工作任务独占当前卷。索引层只读，统计只为目录保存对象。
+// 一个后台工作任务独占当前卷。索引层只读，目录关系与汇总共用稳定的槽号。
 internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileRows, Action<CancellationToken>? yieldToSearch)
 {
-    private readonly Folder root = new(0) { Name = rootPath.AsMemory() };
-    private readonly Dictionary<ulong, Folder> folders = [];
-    private readonly HashSet<Folder> anchors = [];
     private Layer[] layers = [];
     private readonly HashSet<ulong>? changedDirectories = includeFileRows ? null : [];
 
@@ -18,6 +15,8 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
         bool includeFileRows = true, Action<CancellationToken>? yieldToSearch = null)
     {
         var result = new SpaceUsageIndex(rootPath, includeFileRows, yieldToSearch);
+        result.blocks.Add(new Folder[BlockSize]);
+        result.extraNames[Root] = rootPath.AsMemory();
         result.layers = indexes.Select(index => new Layer(index, includeFileRows, token)).ToArray();
         foreach (var layer in result.layers) result.ReadInitialLayer(layer.Index, token);
         result.SumInitialTree(token);
@@ -27,27 +26,41 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
     private void ReadInitialLayer(SearchIndex index, CancellationToken token)
     {
         Checkpoint(token);
-        var parents = new Folder?[index.Directories.Length];
+        folders.EnsureCapacity(Math.Max(folders.Count, index.Directories.Length));
+        var parents = new int[index.Directories.Length];
+        // 先记可见子项首次引用的槽。目录行可能晚于子项出现，读完本层再决定哪些路径需要保留。
+        List<int> pending = [];
         for (int id = 0; id < index.Count; id++)
         {
             if ((id & 4095) == 0) Checkpoint(token);
             if (!index.IsVisible(id)) continue;
             ref readonly var row = ref index.Records[id];
-            var parent = parents[row.Directory] ??= GetParent(index, row.Directory);
+            ref int parent = ref parents[row.Directory];
+            if (parent == 0)
+            {
+                parent = GetFolder(index.DirectoryReferences![row.Directory]);
+                if (parent != Root && !Node(parent).Indexed) pending.Add(row.Directory);
+            }
             if (row.IsDirectory)
             {
                 ulong reference = index.FileReferences![id];
                 if (DirectoryPathResolver.IsRoot(reference)) continue;
-                var folder = GetFolder(reference);
-                folder.Indexed = true;
-                folder.Name = index.NameMemory(id);
-                folder.Parent = parent;
+                int folder = GetFolder(reference);
+                SetFolderName(folder, index, id);
+                Node(folder).Parent = parent;
             }
             else
             {
-                parent.DirectFiles++;
-                parent.Usage += ReadSize(index, id);
+                ref var folder = ref Node(parent);
+                folder.DirectFiles++;
+                folder.Usage += ReadSize(index, id);
             }
+        }
+        for (int i = 0; i < pending.Count; i++)
+        {
+            if ((i & 4095) == 0) Checkpoint(token);
+            int directory = pending[i], slot = parents[directory];
+            if (!Node(slot).Indexed && !anchors.ContainsKey(slot)) anchors.Add(slot, index.Directories[directory]);
         }
     }
 
@@ -57,24 +70,26 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
         foreach (var folder in folders.Values)
         {
             if ((visited++ & 4095) == 0) Checkpoint(token);
-            if (folder.Parent is { } parent) parent.AddChild(folder);
-            else anchors.Add(folder);
+            int parent = Node(folder).Parent;
+            if (parent == 0) continue;
+            anchors.Remove(folder);
+            AddChild(parent, folder);
         }
         AttachAnchors(token, updateUsage: false);
 
         // 按父到子的顺序收集节点后反向累加，目录深度不会占用调用栈。
-        var order = new List<Folder>(folders.Count + 1) { root };
+        var order = new List<int>(folders.Count + 1) { Root };
         for (int i = 0; i < order.Count; i++)
         {
             if ((i & 4095) == 0) Checkpoint(token);
-            for (var child = order[i].FirstChild; child is not null; child = child.NextSibling) order.Add(child);
+            for (int child = Node(order[i]).FirstChild; child != 0; child = Node(child).NextSibling) order.Add(child);
         }
         if (order.Count != folders.Count + 1) throw new InvalidDataException("空间分析的目录层级不完整。");
         for (int i = order.Count - 1; i > 0; i--)
         {
             if ((i & 4095) == 0) Checkpoint(token);
-            var folder = order[i];
-            folder.Parent!.Usage += folder.Usage;
+            ref var folder = ref Node(order[i]);
+            Node(folder.Parent).Usage += folder.Usage;
         }
     }
 
@@ -91,8 +106,10 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
     /// <summary>在同一个卷视图中读取准确的逻辑大小。任何后代大小缺失时，合计仍为未知。</summary>
     internal Int128? DirectorySize(ulong reference)
     {
-        var folder = DirectoryPathResolver.IsRoot(reference) ? root : folders.GetValueOrDefault(reference);
-        return folder is { Usage.Unknown: 0 } ? folder.Usage.Bytes : null;
+        int slot = DirectoryPathResolver.IsRoot(reference) ? Root : folders.GetValueOrDefault(reference);
+        if (slot == 0) return null;
+        ref var usage = ref Node(slot).Usage;
+        return usage.Unknown == 0 ? usage.Bytes : null;
     }
 
     /// <summary>按当前索引校验临时展开的父子关系，返回第一个已删除或移动的目录。</summary>
@@ -100,7 +117,7 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
     {
         foreach (ulong id in branch)
         {
-            if (!folders.TryGetValue(id, out var folder) || folder.Parent?.Id != parent) return id;
+            if (!folders.TryGetValue(id, out var folder) || Node(folder).Parent == 0 || Node(Node(folder).Parent).Id != parent) return id;
             parent = id;
         }
         return null;
@@ -115,9 +132,9 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
         {
             path.Clear();
             var folder = folders.GetValueOrDefault(parent);
-            for (; folder is not null && folder.Id != viewRoot; folder = folder.Parent)
-                path.Add(folder.Id);
-            if (folder is not null && path.Count > 0)
+            for (; folder != 0 && Node(folder).Id != viewRoot; folder = Node(folder).Parent)
+                path.Add(Node(folder).Id);
+            if (folder != 0 && path.Count > 0)
             {
                 path.Reverse();
                 paths.Add(path.ToArray());
@@ -156,8 +173,8 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
 
     private (ulong? Id, bool Ambiguous) FindDirectory(ReadOnlySpan<char> path, StringComparison comparison, CancellationToken token)
     {
-        var pending = new Stack<(Folder Folder, int Offset)>();
-        pending.Push((root, 0));
+        var pending = new Stack<(int Folder, int Offset)>();
+        pending.Push((Root, 0));
         ulong? match = null;
         while (pending.TryPop(out var next))
         {
@@ -165,15 +182,15 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
             if (next.Offset == path.Length)
             {
                 if (match.HasValue) return (null, true);
-                match = next.Folder.Id;
+                match = Node(next.Folder).Id;
                 continue;
             }
             var remaining = path[next.Offset..];
-            for (var child = next.Folder.FirstChild; child is not null; child = child.NextSibling)
+            for (int child = Node(next.Folder).FirstChild; child != 0; child = Node(child).NextSibling)
             {
                 token.ThrowIfCancellationRequested();
-                if (!MatchesPathPrefix(remaining, child.Name.Span, comparison)) continue;
-                int end = next.Offset + child.Name.Length;
+                if (!MatchesPathPrefix(remaining, FolderName(child).Span, comparison)) continue;
+                int end = next.Offset + FolderName(child).Length;
                 pending.Push((child, end == path.Length ? end : end + 1));
             }
         }
@@ -182,8 +199,9 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
 
     internal SpaceFolder Read(ulong reference, int limit, CancellationToken token = default, Filter? filter = null)
     {
-        var folder = reference == 0 ? root : folders[reference];
-        var breadcrumbs = Breadcrumbs(folder);
+        int slot = reference == 0 ? Root : folders[reference];
+        ref var folder = ref Node(slot);
+        var breadcrumbs = Breadcrumbs(slot);
         string path = string.Join('\\', breadcrumbs.Select(crumb => crumb.Name.TrimEnd('\\'))) + "\\";
         var biggest = new PriorityQueue<Candidate, Int128>();
         Usage total = folder.Usage - (filter?.Totals.GetValueOrDefault(folder.Id) ?? default);
@@ -197,16 +215,16 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
             else biggest.EnqueueDequeue(candidate, size);
         }
 
-        for (var child = folder.FirstChild; child is not null; child = child.NextSibling)
+        for (int child = folder.FirstChild; child != 0; child = Node(child).NextSibling)
         {
             token.ThrowIfCancellationRequested();
-            if (filter?.Directories.Contains(child.Id) == true) continue;
+            if (filter?.Directories.Contains(Node(child).Id) == true) continue;
             hasDirectory = true;
-            Offer(new(child, null, 0), child.Usage.Bytes - (filter?.Totals.GetValueOrDefault(child.Id).Bytes ?? 0));
+            Offer(new(child, null, 0), Node(child).Usage.Bytes - (filter?.Totals.GetValueOrDefault(Node(child).Id).Bytes ?? 0));
         }
         foreach (var layer in layers)
             foreach (int id in layer.VisibleFiles(folder.Id, token))
-                if (layer.Index.HasNonzeroSize(id)) Offer(new(null, layer.Index, id), layer.Index.Size(id));
+                if (layer.Index.HasNonzeroSize(id)) Offer(new(0, layer.Index, id), layer.Index.Size(id));
 
         Int128 remainder = total.Bytes;
         long otherCount = count - biggest.Count;
@@ -214,60 +232,46 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
         Span<char> nameScratch = stackalloc char[255];
         for (int i = biggest.Count - 1; biggest.TryDequeue(out var item, out var size); i--)
         {
-            string name = item.Folder is { } child ? child.Name.ToString() : item.Index!.Name(item.Id, nameScratch).ToString();
-            entries[i] = new(item.Folder?.Id, name, path + name, size, FileReference: item.Index?.FileReferences![item.Id]);
+            string name = item.Folder != 0 ? FolderName(item.Folder).ToString() : item.Index!.Name(item.Id, nameScratch).ToString();
+            entries[i] = new(item.Folder == 0 ? null : Node(item.Folder).Id, name, path + name, size, FileReference: item.Index?.FileReferences![item.Id]);
             remainder -= size;
         }
         if (otherCount > 0) entries[^1] = new(null, "其他", null, remainder, otherCount);
-        return new(folder == root ? path : path[..^1], breadcrumbs, total.Bytes, total.Unknown,
+        return new(slot == Root ? path : path[..^1], breadcrumbs, total.Bytes, total.Unknown,
             !hasDirectory && folder.DirectFiles == (filter?.DirectFiles.GetValueOrDefault(folder.Id) ?? 0), entries);
     }
 
-    private static SpaceBreadcrumb[] Breadcrumbs(Folder folder)
+    private SpaceBreadcrumb[] Breadcrumbs(int folder)
     {
         var trail = new List<SpaceBreadcrumb>();
-        for (Folder? current = folder; current is not null; current = current.Parent)
-            trail.Add(new(current.Id, current.Name.ToString()));
+        for (int current = folder; current != 0; current = Node(current).Parent)
+            trail.Add(new(Node(current).Id, FolderName(current).ToString()));
         trail.Reverse();
         return trail.ToArray();
     }
 
-    private Folder GetFolder(ulong reference)
-    {
-        if (DirectoryPathResolver.IsRoot(reference)) return root;
-        if (!folders.TryGetValue(reference, out var folder)) folders.Add(reference, folder = new(reference));
-        return folder;
-    }
-
-    private Folder GetParent(SearchIndex index, int directory)
-    {
-        var folder = GetFolder(index.DirectoryReferences![directory]);
-        if (folder != root) folder.AnchorPath ??= index.Directories[directory];
-        return folder;
-    }
-
-    private Folder AnchorParent(Folder folder)
+    private int AnchorParent(int folder)
     {
         // 目录自身未入索引时，用现有子项的父路径找到最深的已知祖先。
-        string path = folder.AnchorPath ?? throw new InvalidDataException("空间分析缺少父目录路径。");
+        string path = anchors[folder]!;
         var remaining = path.AsMemory(rootPath.Length, path.Length - rootPath.Length - 1);
-        var parent = root;
-        while (parent.FirstChild is not null)
+        int parent = Root;
+        while (Node(parent).FirstChild != 0)
         {
-            Folder? nearest = null;
-            for (var child = parent.FirstChild; child is not null; child = child.NextSibling)
+            int nearest = 0;
+            for (int child = Node(parent).FirstChild; child != 0; child = Node(child).NextSibling)
             {
-                int length = child.Name.Length;
+                int length = FolderName(child).Length;
                 if (length < remaining.Length
-                    && (nearest is null || length > nearest.Name.Length)
-                    && MatchesPathPrefix(remaining.Span, child.Name.Span, StringComparison.Ordinal))
+                    && (nearest == 0 || length > FolderName(nearest).Length)
+                    && MatchesPathPrefix(remaining.Span, FolderName(child).Span, StringComparison.Ordinal))
                     nearest = child;
             }
-            if (nearest is null) break;
+            if (nearest == 0) break;
             parent = nearest;
-            remaining = remaining[(nearest.Name.Length + 1)..];
+            remaining = remaining[(FolderName(nearest).Length + 1)..];
         }
-        folder.Name = remaining;
+        extraNames[folder] = remaining;
         return parent;
     }
 
@@ -277,7 +281,8 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
 
     private void AttachAnchors(CancellationToken token, bool updateUsage)
     {
-        foreach (var anchor in anchors.Where(folder => folder.Parent is null).OrderBy(folder => folder.AnchorPath?.Length))
+        ResolveAnchorPaths(token);
+        foreach (int anchor in anchors.Keys.Where(slot => Node(slot).Parent == 0).OrderBy(slot => anchors[slot]!.Length))
         {
             Checkpoint(token);
             Attach(anchor, AnchorParent(anchor), updateUsage);
@@ -287,41 +292,14 @@ internal sealed partial class SpaceUsageIndex(string rootPath, bool includeFileR
     private static Usage ReadSize(SearchIndex index, int id)
         => index.HasSize(id) ? new(index.Size(id), 0) : new(0, 1);
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 8)]
     internal readonly record struct Usage(Int128 Bytes, long Unknown)
     {
         public static Usage operator +(Usage left, Usage right) => new(left.Bytes + right.Bytes, left.Unknown + right.Unknown);
         public static Usage operator -(Usage left, Usage right) => new(left.Bytes - right.Bytes, left.Unknown - right.Unknown);
     }
 
-    private sealed class Folder(ulong id)
-    {
-        internal readonly ulong Id = id;
-        internal Folder? Parent;
-        internal Folder? FirstChild, NextSibling, PreviousSibling;
-        internal ReadOnlyMemory<char> Name;
-        internal string? AnchorPath;
-        internal bool Indexed;
-        internal Usage Usage;
-        internal long DirectFiles;
-
-        // 兄弟链接复用目录对象，常见的单子目录不再额外分配一个集合。
-        internal void AddChild(Folder child)
-        {
-            child.NextSibling = FirstChild;
-            if (FirstChild is not null) FirstChild.PreviousSibling = child;
-            FirstChild = child;
-        }
-
-        internal void RemoveChild(Folder child)
-        {
-            if (child.PreviousSibling is { } previous) previous.NextSibling = child.NextSibling;
-            else FirstChild = child.NextSibling;
-            if (child.NextSibling is { } next) next.PreviousSibling = child.PreviousSibling;
-            child.PreviousSibling = child.NextSibling = null;
-        }
-    }
-
-    private readonly record struct Candidate(Folder? Folder, SearchIndex? Index, int Id);
+    private readonly record struct Candidate(int Folder, SearchIndex? Index, int Id);
 
     private sealed class Layer
     {

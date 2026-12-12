@@ -15,7 +15,7 @@ public sealed class IndexBuilder
     private ulong[]? knownCreationTimes;
     private bool identityComplete = true;
     private readonly List<ulong> directoryReferences = [];
-    private readonly List<string> directories = [];
+    private readonly DirectoryPaths.Builder directories = new();
     private readonly Dictionary<string, int> directoryIds = new(StringComparer.Ordinal);
     private readonly bool fixedSize;
     private bool built;
@@ -175,7 +175,7 @@ public sealed class IndexBuilder
             }
         }
         fileReferences = null;
-        return new(names, array, directories.ToArray(), cancellationToken, progress,
+        return new(names, array, directories.Build(), cancellationToken, progress,
             fileReferences: references, directoryReferences: references is null ? null : IndexArrays.Copy<ulong>(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(directoryReferences)),
             bigSizes: sizes?.Freeze(), creationTimes: times, knownCreationTimes: known,
             sizeCodes: sizeColumn, modifiedTimes: modifiedColumn, metadata: metadata, precomputeSort: precomputeSort);

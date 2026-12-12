@@ -19,18 +19,18 @@ public sealed partial class SearchIndex
         {
             var version = name[(separator + 1)..];
             if (version.StartsWith("v", StringComparison.Ordinal)
-                && IsGoChecksumLookup(Directories[Records[id].Directory])
+                && IsGoChecksumLookup(Directories.Get(Records[id].Directory, stackalloc char[DirectoryPaths.ScratchLength]))
                 && GoModuleVersion().IsMatch(version)) return default;
         }
         return extension;
     }
 
-    private static bool IsGoChecksumLookup(string directory)
+    private static bool IsGoChecksumLookup(ReadOnlySpan<char> directory)
     {
         // Go 使用 GOMODCACHE 下的固定相对路径，校验数据库的名字也可以带路径分量。
         const string cacheRoot = @"\cache\download\sumdb\";
         int cache = directory.IndexOf(cacheRoot, StringComparison.OrdinalIgnoreCase);
-        return cache >= 0 && directory.AsSpan(cache + cacheRoot.Length)
+        return cache >= 0 && directory[(cache + cacheRoot.Length)..]
             .IndexOf(@"\lookup\", StringComparison.OrdinalIgnoreCase) > 0;
     }
 

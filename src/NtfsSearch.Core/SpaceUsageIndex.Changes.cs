@@ -14,8 +14,8 @@ internal sealed partial class SpaceUsageIndex
 
         var previousLayers = layers.ToDictionary(layer => layer.Index.Records);
         var nextLayers = new Layer[indexes.Count];
-        var changedFolders = new HashSet<Folder>();
-        var fileChanges = new Dictionary<Folder, FileChange>();
+        var changedFolders = new HashSet<int>();
+        var fileChanges = new Dictionary<int, FileChange>();
         for (int i = 0; i < indexes.Count; i++)
         {
             var index = indexes[i];
@@ -32,57 +32,59 @@ internal sealed partial class SpaceUsageIndex
         }
         foreach (var previous in previousLayers.Values) CollectLayer(previous.Index, add: false);
 
-        var relations = new List<(Folder Folder, Folder? Parent, ReadOnlyMemory<char> Name)>(changedFolders.Count);
-        var touched = new HashSet<Folder>(changedFolders);
+        var relations = new List<(int Folder, int Parent, SearchIndex? Index, int Row)>(changedFolders.Count);
+        var touched = new HashSet<int>(changedFolders);
         foreach (var folder in changedFolders)
         {
             Checkpoint(token);
-            var (parent, name) = LocateDirectory(folder.Id, indexes);
-            relations.Add((folder, parent, name));
-            if (parent is not null) touched.Add(parent);
+            var (parent, source, row) = LocateDirectory(Node(folder).Id, indexes);
+            relations.Add((folder, parent, source, row));
+            if (parent != 0) touched.Add(parent);
         }
 
-        if (relations.Any(relation => relation.Parent != relation.Folder.Parent
-                || !relation.Name.Span.SequenceEqual(relation.Folder.Name.Span))
-            || fileChanges.Any(change => change.Key != root && !change.Key.Indexed && change.Value.Count != 0
-                && (change.Key.DirectFiles == 0 || change.Key.DirectFiles + change.Value.Count == 0)))
-            foreach (var anchor in anchors)
+        if (relations.Any(relation => relation.Parent != Node(relation.Folder).Parent
+                || !(relation.Index?.NameMemory(relation.Row) ?? default).Span.SequenceEqual(FolderName(relation.Folder).Span))
+            || fileChanges.Any(change => change.Key != Root && !Node(change.Key).Indexed && change.Value.Count != 0
+                && (Node(change.Key).DirectFiles == 0 || Node(change.Key).DirectFiles + change.Value.Count == 0)))
+            foreach (var anchor in anchors.Keys)
             {
                 Checkpoint(token);
-                Detach(anchor, anchor.Parent!);
+                Detach(anchor, Node(anchor).Parent);
                 touched.Add(anchor);
             }
 
         // 先断开旧边再连新边。父子同时移动时，任意更新顺序都只会搬运一次各自的子树计数。
-        foreach (var (folder, parent, _) in relations)
-            if (folder.Parent is { } oldParent && parent != oldParent)
-            {
-                Detach(folder, oldParent);
-                touched.Add(oldParent);
-            }
-        foreach (var (folder, parent, name) in relations)
+        foreach (var (folder, parent, _, _) in relations)
         {
-            folder.Indexed = parent is not null;
-            if (parent is null) continue;
+            int oldParent = Node(folder).Parent;
+            if (oldParent == 0 || oldParent == parent) continue;
+            Detach(folder, oldParent);
+            touched.Add(oldParent);
+        }
+        foreach (var (folder, parent, source, row) in relations)
+        {
+            SetFolderName(folder, source, row);
+            if (parent == 0) continue;
             anchors.Remove(folder);
-            folder.Name = name;
-            if (folder.Parent is null) Attach(folder, parent);
+            if (Node(folder).Parent == 0) Attach(folder, parent);
         }
         foreach (var (folder, change) in fileChanges)
         {
-            folder.DirectFiles += change.Count;
+            Node(folder).DirectFiles += change.Count;
             Adjust(folder, change.Usage);
             touched.Add(folder);
         }
         foreach (var folder in touched)
         {
             Checkpoint(token);
-            if (folder == root || folder.Indexed) continue;
-            if (folder.DirectFiles != 0 || folder.FirstChild is not null) anchors.Add(folder);
+            ref var node = ref Node(folder);
+            // 同批的后代可能已经沿父链回收了这个槽，不能把空闲链中的槽再回收一次。
+            if (folder == Root || node.Indexed || folders.GetValueOrDefault(node.Id) != folder) continue;
+            if (node.DirectFiles != 0 || node.FirstChild != 0) anchors.TryAdd(folder, null);
             else PruneAnchor(folder);
         }
-        AttachAnchors(token, updateUsage: true);
         layers = nextLayers;
+        AttachAnchors(token, updateUsage: true);
         return this;
 
         void CollectLayer(SearchIndex index, bool add)
@@ -104,14 +106,14 @@ internal sealed partial class SpaceUsageIndex
                 if (!DirectoryPathResolver.IsRoot(reference)) changedFolders.Add(GetFolder(reference));
                 return;
             }
-            var folder = GetParent(index, row.Directory);
+            var folder = GetFolder(index.DirectoryReferences![row.Directory]);
             var size = ReadSize(index, id);
             var change = fileChanges.GetValueOrDefault(folder);
             fileChanges[folder] = add ? new(change.Count + 1, change.Usage + size) : new(change.Count - 1, change.Usage - size);
         }
     }
 
-    private (Folder? Parent, ReadOnlyMemory<char> Name) LocateDirectory(ulong reference,
+    private (int Parent, SearchIndex? Index, int Row) LocateDirectory(ulong reference,
         IReadOnlyList<SearchIndex> indexes)
     {
         for (int layer = indexes.Count - 1; layer >= 0; layer--)
@@ -122,7 +124,7 @@ internal sealed partial class SpaceUsageIndex
             {
                 ref readonly var row = ref index.Records[id];
                 if (row.IsDirectory && index.IsVisible(id))
-                    return (GetParent(index, row.Directory), index.NameMemory(id));
+                    return (GetFolder(index.DirectoryReferences![row.Directory]), index, id);
             }
         }
         return default;
@@ -149,41 +151,42 @@ internal sealed partial class SpaceUsageIndex
         }
     }
 
-    private void Attach(Folder folder, Folder parent, bool updateUsage = true)
+    private void Attach(int folder, int parent, bool updateUsage = true)
     {
-        for (Folder? ancestor = parent; ancestor is not null; ancestor = ancestor.Parent)
+        for (int ancestor = parent; ancestor != 0; ancestor = Node(ancestor).Parent)
             if (ancestor == folder) throw new InvalidDataException("空间分析的目录层级包含循环。");
-        folder.Parent = parent;
-        parent.AddChild(folder);
-        if (updateUsage) Adjust(parent, folder.Usage);
+        Node(folder).Parent = parent;
+        AddChild(parent, folder);
+        if (updateUsage) Adjust(parent, Node(folder).Usage);
     }
 
-    private void PruneAnchor(Folder folder)
+    private void PruneAnchor(int folder)
     {
-        while (folder != root && !folder.Indexed && folder.DirectFiles == 0 && folder.FirstChild is null)
+        while (folder != 0 && folder != Root)
         {
-            anchors.Remove(folder);
-            folders.Remove(folder.Id);
-            if (folder.Parent is not { } parent) break;
-            Detach(folder, parent);
+            ref var node = ref Node(folder);
+            if (node.Indexed || node.DirectFiles != 0 || node.FirstChild != 0) break;
+            int parent = node.Parent;
+            if (parent != 0) Detach(folder, parent);
+            ReleaseFolder(folder);
             folder = parent;
         }
     }
 
-    private void Detach(Folder folder, Folder parent)
+    private void Detach(int folder, int parent)
     {
-        Adjust(parent, default(Usage) - folder.Usage);
-        parent.RemoveChild(folder);
-        folder.Parent = null;
+        Adjust(parent, default(Usage) - Node(folder).Usage);
+        RemoveChild(parent, folder);
+        Node(folder).Parent = 0;
     }
 
-    private void Adjust(Folder folder, Usage delta)
+    private void Adjust(int folder, Usage delta)
     {
         if (delta == default) return;
-        for (Folder? current = folder; current is not null; current = current.Parent)
+        for (int current = folder; current != 0; current = Node(current).Parent)
         {
-            current.Usage += delta;
-            changedDirectories?.Add(current.Id);
+            Node(current).Usage += delta;
+            changedDirectories?.Add(Node(current).Id);
         }
     }
 

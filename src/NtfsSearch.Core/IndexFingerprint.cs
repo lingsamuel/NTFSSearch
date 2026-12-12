@@ -19,9 +19,10 @@ internal static class IndexFingerprint
     {
         index = index.IdentitySource;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (string directory in index.Directories)
+        Span<char> bufferPath = stackalloc char[DirectoryPaths.ScratchLength];
+        for (int d = 0; d < index.Directories.Length; d++)
         {
-            token.ThrowIfCancellationRequested(); hash.AppendData(MemoryMarshal.AsBytes(directory.AsSpan()));
+            token.ThrowIfCancellationRequested(); hash.AppendData(MemoryMarshal.AsBytes(index.Directories.Get(d, bufferPath)));
         }
         byte[] buffer = new byte[65536 * 32];
         long originalPosition = source.Position;
@@ -60,9 +61,10 @@ internal static class IndexFingerprint
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var output = new HashBuffer(hash);
         output.Bytes("NTS-CANONICAL-1"u8); output.Int32(index.Count); output.Int32(index.Directories.Length);
+        Span<char> pathBuffer = stackalloc char[DirectoryPaths.ScratchLength];
         for (int d = 0; d < index.Directories.Length; d++)
         {
-            token.ThrowIfCancellationRequested(); output.Text(index.Directories[d].AsSpan());
+            token.ThrowIfCancellationRequested(); output.Text(index.Directories.Get(d, pathBuffer));
             output.UInt64(index.DirectoryReferences![d]);
         }
         Span<char> scratch = stackalloc char[255];
