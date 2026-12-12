@@ -56,7 +56,7 @@ const back = ref<HTMLButtonElement>()
 const tileMenu = ref<HTMLDivElement>()
 const exclusionPanel = ref<HTMLDivElement>()
 const menuItem = ref<SpaceEntry>()
-const { label, commands, load, finish } = useFileMenu(message => emit('commandError', message))
+const { label, commands, iconColumn, appIcon, commandIcons, load, finish } = useFileMenu(message => emit('commandError', message))
 const address = ref('')
 const addressEdited = ref(false)
 const width = ref(0)
@@ -430,17 +430,21 @@ onBeforeUnmount(() => {
       </span>
     </footer>
     <div ref="tileMenu" class="file-menu item-menu space-popover" popover role="group" :aria-label="t('file.actions')"
-      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands }"
+      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands, 'with-icons': iconColumn }"
       @beforetoggle="closeTileMenu" @keydown="moveMenuFocus">
       <template v-if="menuItem">
         <button v-for="action in fileMenuActions" :key="action.type" type="button" @click="chooseTileAction(action.type)">
           <span :title="label(action)">{{ label(action) }}</span>
+          <img v-if="action.type === 'open' && appIcon" :src="appIcon" alt="" draggable="false">
         </button>
         <button v-if="!menuItem.directoryId" type="button" @click="chooseTileAction('openWith')">{{ t('file.openWith') }}</button>
         <button type="button" @click="chooseTileAction('exclude')">{{ t('space.exclude') }}</button>
         <div v-if="commands.length" class="explorer-commands" role="group">
           <button v-for="[id, name] in commands" :key="id" type="button" :title="name"
-            @click="finish(id); tileMenu?.hidePopover()"><span>{{ name }}</span></button>
+            @click="finish(id); tileMenu?.hidePopover()">
+            <span>{{ name }}</span>
+            <img v-if="commandIcons[id]" :src="commandIcons[id]" alt="" draggable="false">
+          </button>
         </div>
       </template>
     </div>

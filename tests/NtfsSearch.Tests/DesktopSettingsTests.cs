@@ -34,10 +34,12 @@ public sealed class DesktopSettingsTests
             var settings = DesktopSettings.Load(directory);
             Assert.True(settings.ShowDefaultApp);
             Assert.True(settings.ShowExplorerCommands);
+            Assert.True(settings.ShowMenuIcons);
             foreach (bool name in new[] { true, false })
             foreach (bool commands in new[] { true, false })
+            foreach (bool icons in new[] { true, false })
             {
-                var next = settings with { ShowDefaultApp = name, ShowExplorerCommands = commands };
+                var next = settings with { ShowDefaultApp = name, ShowExplorerCommands = commands, ShowMenuIcons = icons };
                 next.Save(directory);
                 Assert.Equal(next, DesktopSettings.Load(directory));
             }

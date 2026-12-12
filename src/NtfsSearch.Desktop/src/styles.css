@@ -474,6 +474,17 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 .item-menu.extended { width: min(296px, calc(100vw - 8px)); }
 .item-menu button { min-width: 0; gap: 8px; white-space: nowrap; }
 .item-menu button span { overflow: hidden; text-overflow: ellipsis; }
+.item-menu.with-icons button { position: relative; padding-left: 32px; }
+.item-menu.with-icons img {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  pointer-events: none;
+}
 .explorer-commands {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

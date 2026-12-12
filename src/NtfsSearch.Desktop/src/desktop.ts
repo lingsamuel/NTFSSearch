@@ -163,6 +163,7 @@ export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
   effectiveLanguage: string
   showDefaultApp: boolean
   showExplorerCommands: boolean
+  showMenuIcons: boolean
   searchDirectorySizes: boolean
   skipExitIndexSave: boolean
   indexRestartRequired: boolean
@@ -179,7 +180,7 @@ export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
 export type SettingsRequest =
   | { type: 'getSettings' | 'restartSearchService' }
   | ({ type: 'applySettings'; enabled?: boolean; port?: number; language?: string; searchDirectorySizes: boolean; skipExitIndexSave: boolean }
-    & IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus, 'growth' | 'showDefaultApp' | 'showExplorerCommands'>)
+    & IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus, 'growth' | 'showDefaultApp' | 'showExplorerCommands' | 'showMenuIcons'>)
 
 export type DesktopMessage =
   | SearchResult

@@ -25,6 +25,7 @@ const back = ref<HTMLButtonElement>()
 const language = ref('auto')
 const showDefaultApp = ref(true)
 const showExplorerCommands = ref(true)
+const showMenuIcons = ref(true)
 const enabled = ref(false)
 const port = ref<number | string>('')
 const portInput = ref<HTMLInputElement>()
@@ -72,6 +73,7 @@ watch(() => props.status, status => {
   if (!saved || status.language !== saved.language) language.value = status.language
   if (!saved || status.showDefaultApp !== saved.showDefaultApp) showDefaultApp.value = status.showDefaultApp
   if (!saved || status.showExplorerCommands !== saved.showExplorerCommands) showExplorerCommands.value = status.showExplorerCommands
+  if (!saved || status.showMenuIcons !== saved.showMenuIcons) showMenuIcons.value = status.showMenuIcons
   if (!saved || status.enabled !== saved.enabled) enabled.value = status.enabled
   if (!saved || status.port !== saved.port) port.value = status.port
   if (!saved || status.searchDirectorySizes !== saved.searchDirectorySizes)
@@ -135,7 +137,7 @@ function save() {
   }
   const service = props.status?.searchServiceAvailable ? { enabled: enabled.value, port: value } : {}
   emit('request', { type: 'applySettings', ...service, language: language.value,
-    showDefaultApp: showDefaultApp.value, showExplorerCommands: showExplorerCommands.value,
+    showDefaultApp: showDefaultApp.value, showExplorerCommands: showExplorerCommands.value, showMenuIcons: showMenuIcons.value,
     searchDirectorySizes: searchDirectorySizes.value, skipExitIndexSave: !saveExitIndex.value,
     ...indexSettings, ...spaceVolumeSettings, growth: { ...growth } })
 }
@@ -188,6 +190,9 @@ defineExpose({ focusBack })
             </label>
             <label class="settings-toggle">
               <input v-model="showExplorerCommands" name="show-explorer-commands" type="checkbox">{{ t('settings.showExplorerCommands') }}
+            </label>
+            <label class="settings-toggle">
+              <input v-model="showMenuIcons" name="show-menu-icons" type="checkbox">{{ t('settings.showMenuIcons') }}
             </label>
           </section>
           <section v-show="tab === 'search'" id="settings-panel-search" role="tabpanel" aria-labelledby="search-settings-title">

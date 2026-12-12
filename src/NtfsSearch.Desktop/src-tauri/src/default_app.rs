@@ -3,14 +3,34 @@ use std::os::windows::ffi::OsStrExt;
 use windows::{
     core::{PCWSTR, PWSTR},
     Win32::UI::Shell::{
-        AssocQueryStringW, PathFindExtensionW, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_FRIENDLYAPPNAME,
-        ASSOCSTR_PROGID,
+        AssocQueryStringW, PathFindExtensionW, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_APPICONREFERENCE,
+        ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_PROGID,
     },
 };
 
 /// 只在打开文件菜单时读取当前用户的默认关联。实际打开仍由 Windows 自行解析。
 #[tauri::command]
 pub(crate) async fn default_app_name(key: String) -> Option<String> {
+    with_default_app(key, |_, name| Some(name)).await
+}
+
+/// 图标慢于名称也不阻挡文字显示。两次查询之间若默认应用发生变化，保留原有文字。
+#[tauri::command]
+pub(crate) async fn default_app_icon(key: String, app: String) -> Option<String> {
+    with_default_app(key, move |extension, name| {
+        if name != app {
+            return None;
+        }
+        let reference = association(extension, ASSOCSTR_APPICONREFERENCE)?;
+        crate::menu_icons::application_icon(&reference)
+    })
+    .await
+}
+
+async fn with_default_app(
+    key: String,
+    read: impl FnOnce(PCWSTR, String) -> Option<String> + Send + 'static,
+) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = decode_path(&key).ok()?;
         let name: Vec<_> = path.file_name()?.encode_wide().chain([0]).collect();
@@ -27,7 +47,7 @@ pub(crate) async fn default_app_name(key: String) -> Option<String> {
         {
             return None;
         }
-        association(extension, ASSOCSTR_FRIENDLYAPPNAME)
+        read(extension, association(extension, ASSOCSTR_FRIENDLYAPPNAME)?)
     })
     .await
     .ok()

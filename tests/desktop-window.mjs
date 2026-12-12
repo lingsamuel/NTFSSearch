@@ -488,16 +488,33 @@ async function verifyFileMenu() {
   const key = name => evaluate(`document.activeElement.dispatchEvent(
     new KeyboardEvent('keydown', { key: '${name}', bubbles: true, cancelable: true }))`)
   const extras = () => evaluate(`[...${menu}.querySelectorAll('.explorer-commands button')].map(b => b.textContent.trim())`)
+  async function checkCommandIcons() {
+    await until(() => evaluate(`(() => {
+      const data = iconRequests.filter(r => r.name === 'explorer_menu_icons').at(-1)?.data
+      const commands = menuRequests.filter(r => r.name === 'explorer_commands').at(-1).data
+      if (!data) return false
+      const icons = new Map(data)
+      const buttons = ${menu}.querySelectorAll('.explorer-commands button')
+      return commands.every(([id], i) => {
+        const img = buttons[i].querySelector('img')
+        return icons.has(id) ? img?.naturalWidth > 0 && img.src === icons.get(id) : !img
+      })
+    })()`), '图标按原始命令编号显示，缺图项保持空白')
+    console.log('有图标的命令', await evaluate(`[...${menu}.querySelectorAll('.explorer-commands button:has(img)')].map(b => b.title)`))
+  }
   // 延迟真实响应。查询次数与菜单显示分别核对，确保关闭时根本不访问 Shell。
   await evaluate(`(() => {
     const send = window.fetch.bind(window)
     window.menuRequests = []
+    window.iconRequests = []
     window.holdMenu = true
     window.fetch = async (...args) => {
       const name = String(args[0]).split('/').at(-1)
-      if (!['default_app_name', 'explorer_commands'].includes(name)) return send(...args)
+      const icons = ['default_app_icon', 'explorer_menu_icons'].includes(name)
+      if (!icons && !['default_app_name', 'explorer_commands'].includes(name)) return send(...args)
       const record = { name }
-      window.menuRequests.push(record)
+      const requests = icons ? window.iconRequests : window.menuRequests
+      requests.push(record)
       const result = await send(...args)
       record.status = result.headers.get('Tauri-Response')
       record.data = await result.clone().json()
@@ -524,6 +541,14 @@ async function verifyFileMenu() {
   await evaluate("menuRequests.find(r => r.name === 'default_app_name').release()")
   await until(async () => await caption() === '用 ' + appName + ' 打开', '更新默认程序名')
   assert.deepEqual(await position(), initial, '更新名称不移动菜单')
+  await until(() => evaluate('iconRequests.length === 2 && iconRequests.every(r => r.release)'), '独立请求默认程序与命令图标')
+  assert.equal(await evaluate(`${menu}.querySelectorAll('img').length`), 0, '图标未返回时仍可操作命令')
+  await evaluate('iconRequests.forEach(r => r.release())')
+  await until(() => evaluate(`${first}.querySelector('img')?.naturalWidth > 0`), '默认程序图标解码')
+  await checkCommandIcons()
+  assert.deepEqual(await position(), initial, '图标加载后不改变按钮坐标或行高')
+  assert.ok(await evaluate(`[...${menu}.querySelectorAll('img')].every(img => img.width === 16 && img.height === 16)`))
+  assert.equal(await evaluate(`${menu}.querySelectorAll(':scope > button img').length`), 1, '内置操作不补图标')
   assert.ok(await evaluate(`(() => {
     const rect = ${menu}.getBoundingClientRect()
     return rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth
@@ -544,10 +569,13 @@ async function verifyFileMenu() {
   await until(async () => (await extras()).length, '获取目录命令')
   const directory = await extras()
   console.log('目录命令', directory)
+  await checkCommandIcons()
+  await screenshot('menu-folder.png')
   await evaluate('menuRequests.slice(2, 4).forEach(r => r.release())')
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
   assert.equal(await caption(), '打开')
   assert.deepEqual(await extras(), directory, '晚到的文件命令不能覆盖目录')
+  assert.equal(await evaluate(`${first}.querySelector('img')`), null, '文件夹不沿用文件图标')
   await key('Escape')
 
   await open(2)
@@ -582,10 +610,11 @@ async function verifyFileMenu() {
   }
 
   await verifySpaceFileMenu(appName)
-  for (const [names, commands] of [[false, true], [true, false], [false, false]]) {
+  for (const [names, commands, icons] of [[false, true, true], [true, false, true], [true, true, false], [false, false, true]]) {
     await click('设置')
     await until(() => evaluate("document.querySelector('input[name=show-default-app]')?.matches(':enabled')"), '通用菜单设置可用')
-    await evaluate(`for (const [name, enabled] of [['show-default-app', ${names}], ['show-explorer-commands', ${commands}]]) {
+    await evaluate(`for (const [name, enabled] of [['show-default-app', ${names}], ['show-explorer-commands', ${commands}],
+        ['show-menu-icons', ${icons}]]) {
       const checkbox = document.querySelector('input[name=' + name + ']')
       if (checkbox.checked !== enabled) checkbox.click()
     }`)
@@ -593,15 +622,20 @@ async function verifyFileMenu() {
     await until(async () => {
       const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
       return settings.ShowDefaultApp === names && settings.ShowExplorerCommands === commands
+        && settings.ShowMenuIcons === icons
         && await evaluate("document.querySelector('.settings-footer button').disabled === false")
     }, '保存并应用右键菜单设置')
-    await evaluate("document.querySelector('.settings-toolbar button').click(); menuRequests.length = 0")
+    await evaluate("document.querySelector('.settings-toolbar button').click(); menuRequests.length = iconRequests.length = 0")
     await open(0, 20)
     if (names) await until(async () => await caption() === '用 ' + appName + ' 打开', '单独显示默认程序')
     if (commands) await until(async () => (await extras()).length, '单独显示资源管理器命令')
     assert.equal(await caption(), names ? '用 ' + appName + ' 打开' : '打开')
     assert.equal(Boolean((await extras()).length), commands)
-    assert.deepEqual(await evaluate('menuRequests.map(r => r.name)'), names ? ['default_app_name'] : commands ? ['explorer_commands'] : [])
+    assert.deepEqual(await evaluate('menuRequests.map(r => r.name).sort()'),
+      [names && 'default_app_name', commands && 'explorer_commands'].filter(Boolean))
+    assert.deepEqual(await evaluate('iconRequests.map(r => r.name).sort()'),
+      [names && icons && 'default_app_icon', commands && icons && 'explorer_menu_icons'].filter(Boolean))
+    if (!icons) assert.equal(await evaluate(`${menu}.querySelectorAll('img').length`), 0)
     await key('Escape')
   }
 }
@@ -641,6 +675,7 @@ async function verifySpaceFileMenu(appName) {
   await until(() => evaluate(`Boolean(${popover}?.querySelector('.explorer-commands button'))
     && ${popover}.querySelector('button').textContent.trim() === ${JSON.stringify('用 ' + appName + ' 打开')}`), '空间分析默认程序与扩展命令')
   assert.ok(await evaluate(`${popover}.textContent.includes('临时排除')`))
+  await until(() => evaluate(`${popover}.querySelector('button img')?.naturalWidth > 0`), '空间分析默认程序图标')
   await evaluate(`${popover}.hidePopover()`)
   await click('返回搜索')
 }

@@ -12,6 +12,7 @@ internal sealed record DesktopSettings(bool SkipExitIndexSave = false, bool? Sea
     public GrowthSettings Growth { get; init; } = new();
     public bool ShowDefaultApp { get; init; } = true;
     public bool ShowExplorerCommands { get; init; } = true;
+    public bool ShowMenuIcons { get; init; } = true;
     internal const string FileName = "settings.json";
     internal const string AutomaticLanguage = "auto";
 

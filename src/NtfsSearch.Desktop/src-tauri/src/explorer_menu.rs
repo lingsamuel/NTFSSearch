@@ -47,6 +47,10 @@ enum Request {
         keys: Vec<String>,
         reply: Sender<Commands>,
     },
+    Icons {
+        id: u32,
+        reply: Sender<Commands>,
+    },
     Finish {
         id: u32,
         command: Option<u32>,
@@ -98,6 +102,14 @@ pub(crate) async fn explorer_commands(
     Ok(result.recv().await.unwrap_or_default())
 }
 
+/// 文字返回后再读取图标。只把本次选区可见命令的像素传给前端。
+#[tauri::command]
+pub(crate) async fn explorer_menu_icons(id: u32) -> Result<Commands, String> {
+    let (reply, mut result) = channel(1);
+    dispatch(Request::Icons { id, reply })?;
+    Ok(result.recv().await.unwrap_or_default())
+}
+
 /// 关闭菜单也要通知 STA 释放扩展。只允许执行当前显示过的命令。
 #[tauri::command]
 pub(crate) async fn finish_explorer_menu(id: u32, command: Option<u32>) -> Result<(), String> {
@@ -142,6 +154,17 @@ fn run(receiver: mpsc::Receiver<Request>, wake: &OwnedHandle) {
                 let ids: Vec<_> = commands.iter().map(|(offset, _)| *offset).collect();
                 if reply.try_send(commands).is_ok() {
                     active = Some((id, hwnd, keys, context, menu, ids));
+                }
+            }
+            Request::Icons { id, reply } => {
+                if let Some((_, _, _, _, menu, ids)) = active.as_ref().filter(|entry| entry.0 == id)
+                {
+                    let offsets = ids
+                        .iter()
+                        .copied()
+                        .take_while(|_| CURRENT.load(Ordering::Acquire) == id);
+                    let _ =
+                        reply.try_send(crate::menu_icons::command_icons(**menu, FIRST_ID, offsets));
                 }
             }
             Request::Finish { id, command, reply } => {

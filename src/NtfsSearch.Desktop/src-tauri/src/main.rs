@@ -8,6 +8,7 @@ mod file_delete;
 mod file_drag;
 mod file_rename;
 mod localization;
+mod menu_icons;
 mod shell_files;
 
 use backend::Backend;
@@ -323,7 +324,9 @@ fn main() {
             delete_files,
             copy_files,
             default_app::default_app_name,
+            default_app::default_app_icon,
             explorer_menu::explorer_commands,
+            explorer_menu::explorer_menu_icons,
             explorer_menu::finish_explorer_menu,
             rename_file
         ])

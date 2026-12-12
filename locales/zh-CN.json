@@ -252,6 +252,7 @@
     "settings.general": "通用",
     "settings.showDefaultApp": "在右键菜单中显示默认打开程序名称",
     "settings.showExplorerCommands": "在右键菜单中显示资源管理器命令",
+    "settings.showMenuIcons": "显示右键菜单图标",
     "settings.growth.archive": "保存历史存档",
     "settings.growth.archiveNote": "按天存档，正常退出时也会保存。缓存满时先合并、再淘汰较早的记录，不会提前写盘。",
     "settings.growth.bucketMinutes": "目录汇总间隔（分钟）",

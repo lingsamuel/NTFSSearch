@@ -36,7 +36,7 @@ const visibleColumns = computed(() => columns.filter(({ field }) =>
 const scroller = ref<HTMLElement>()
 const grid = ref<HTMLTableElement>()
 const menuElement = ref<HTMLDivElement>()
-const { label, commands, load, finish } = useFileMenu(message => emit('commandError', message))
+const { label, commands, iconColumn, appIcon, commandIcons, load, finish } = useFileMenu(message => emit('commandError', message))
 const menu = shallowRef<{ key: string; left: number; top: number }>()
 const columnWidths = shallowRef<number[]>()
 const columnDrag = shallowRef<{ index: number; pointer: number; startX: number; widths: number[] }>()
@@ -585,13 +585,14 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
       <p v-if="emptyMessage" role="status">{{ emptyMessage }}</p>
     </div>
     <div v-if="menu" ref="menuElement" class="file-menu item-menu" role="menu" :aria-label="t('file.actions')"
-      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands }"
+      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands, 'with-icons': iconColumn }"
       :style="{ left: menu.left + 'px', top: menu.top + 'px' }" @pointerdown.stop @keydown="handleMenuKey"
       @focusout="(event) => { if (!menuElement?.contains(event.relatedTarget as Node)) closeMenu() }">
       <template v-for="action in fileMenuActions" :key="action.type">
         <button type="button" role="menuitem" @click="runAction(action.type, menu.key)">
           <span :title="label(action)">{{ label(action) }}</span>
           <kbd v-if="'shortcut' in action">{{ t(action.shortcut) }}</kbd>
+          <img v-if="action.type === 'open' && appIcon" :src="appIcon" alt="" draggable="false">
         </button>
         <button v-if="action.type === 'open' && singleSelection && !singleSelection.isDirectory"
           type="button" role="menuitem" @click="runAction('openWith', menu.key)">{{ t('file.openWith') }}</button>
@@ -605,7 +606,10 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
       </button>
       <div v-if="commands.length" class="explorer-commands" role="group">
         <button v-for="[id, name] in commands" :key="id" type="button" role="menuitem" :title="name"
-          @click="finishMenuAction(id)"><span>{{ name }}</span></button>
+          @click="finishMenuAction(id)">
+          <span>{{ name }}</span>
+          <img v-if="commandIcons[id]" :src="commandIcons[id]" alt="" draggable="false">
+        </button>
       </div>
     </div>
   </section>

@@ -252,6 +252,7 @@
     "settings.general": "General",
     "settings.showDefaultApp": "Show the default app name in the context menu",
     "settings.showExplorerCommands": "Show File Explorer commands in the context menu",
+    "settings.showMenuIcons": "Show context menu icons",
     "settings.growth.archive": "Save history to disk",
     "settings.growth.archiveNote": "History is grouped by day and also saved on exit. When the cache fills, older records are merged and then discarded without writing early.",
     "settings.growth.bucketMinutes": "Folder summary interval (min)",

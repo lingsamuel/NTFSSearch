@@ -678,6 +678,7 @@ internal sealed partial class DesktopSession
             Growth = request.Growth ?? settings.Growth,
             ShowDefaultApp = request.ShowDefaultApp ?? settings.ShowDefaultApp,
             ShowExplorerCommands = request.ShowExplorerCommands ?? settings.ShowExplorerCommands,
+            ShowMenuIcons = request.ShowMenuIcons ?? settings.ShowMenuIcons,
             SearchDirectorySizes = includeDirectories,
             SkipExitIndexSave = request.SkipExitIndexSave,
             PrecomputeSort = request.PrecomputeSort ?? settings.PrecomputeSort,
@@ -725,7 +726,7 @@ internal sealed partial class DesktopSession
             settings.PrecomputeSort, settings.IndexCreationTime, settings.IndexModifiedTime, settings.IndexFileSize,
             settings.Metadata != host.Metadata, settings.ShowSpaceVolumeCapacity, settings.SpaceVolumeShowFree,
             settings.SpaceVolumeCapacityBar, settings.Language, locale.Tag, settings.Growth,
-            settings.ShowDefaultApp, settings.ShowExplorerCommands);
+            settings.ShowDefaultApp, settings.ShowExplorerCommands, settings.ShowMenuIcons);
         publish(settingsStatus);
     }
 
@@ -853,7 +854,7 @@ internal sealed partial class DesktopSession
         bool Running, bool Busy, string? Error, bool SearchDirectorySizes, bool SkipExitIndexSave,
         bool PrecomputeSort, bool IndexCreationTime, bool IndexModifiedTime, bool IndexFileSize, bool IndexRestartRequired,
         bool ShowSpaceVolumeCapacity, bool SpaceVolumeShowFree, bool SpaceVolumeCapacityBar, string Language, string EffectiveLanguage,
-        GrowthSettings Growth, bool ShowDefaultApp, bool ShowExplorerCommands)
+        GrowthSettings Growth, bool ShowDefaultApp, bool ShowExplorerCommands, bool ShowMenuIcons)
     {
         public string Type => "settingsStatus";
     }
@@ -868,5 +869,6 @@ internal sealed partial class DesktopSession
         bool? SpaceVolumeShowFree = null, bool? SpaceVolumeCapacityBar = null, bool IncludeFiles = true, bool IncludeDirectories = true,
         long? MinSizeBytes = null, long? MaxSizeBytes = null, DateOnly? CreatedFrom = null, DateOnly? CreatedThrough = null,
         DateOnly? ModifiedFrom = null, DateOnly? ModifiedThrough = null, string? Language = null,
-        GrowthSettings? Growth = null, long FromMs = 0, long ToMs = 0, bool? ShowDefaultApp = null, bool? ShowExplorerCommands = null);
+        GrowthSettings? Growth = null, long FromMs = 0, long ToMs = 0, bool? ShowDefaultApp = null,
+        bool? ShowExplorerCommands = null, bool? ShowMenuIcons = null);
 }

@@ -11,6 +11,10 @@ Tauri / @tauri-apps/api / tauri-plugin-single-instance
 https://tauri.app/
 Copyright (c) 2017 - Present Tauri Apps Contributors
 
+png 0.18.1
+https://github.com/image-rs/image-png
+Copyright (c) 2015 nwin
+
 sha2 0.11.1
 https://github.com/RustCrypto/hashes
 Copyright (c) 2016-2026 The RustCrypto Project Developers
