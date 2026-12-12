@@ -1,16 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { IndexStatus } from './desktop'
-import { formatCount, t } from './localization'
+import { formatBytes, formatCount, t } from './localization'
 
 const props = defineProps<{ status?: IndexStatus; connected: boolean; preferencePending: boolean }>()
-const emit = defineEmits<{ action: [type: 'rescan' | 'cancel']; savePreference: [skip: boolean] }>()
+const emit = defineEmits<{ action: [type: 'rescan' | 'cancel']; refresh: []; savePreference: [skip: boolean] }>()
 const open = ref(false)
 const container = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
-const warning = computed(() => props.status?.error || props.status?.volumes.some(volume => volume.hasError))
+const cache = computed(() => props.status?.growthCache)
+const warning = computed(() => props.status?.error || cache.value?.archiveError || props.status?.volumes.some(volume => volume.hasError))
 const busy = computed(() => !props.status || props.status.active > 0 || props.status.refreshing)
+
+// 采样和存档也会改变缓存占用，不依赖索引状态事件。面板关闭或断连时停掉轮询。
+watch([open, () => props.connected], ([expanded, connected], _, onCleanup) => {
+  if (!expanded || !connected) return
+  emit('refresh')
+  const timer = setInterval(() => emit('refresh'), 3000)
+  onCleanup(() => clearInterval(timer))
+})
 
 async function toggle() {
   open.value = !open.value
@@ -69,6 +78,10 @@ onBeforeUnmount(() => window.removeEventListener('pointerdown', dismiss))
           <span>{{ volume.root }}</span><span>{{ volume.message }}</span>
         </li>
       </ul>
+      <p v-if="cache" class="index-summary growth-cache">
+        {{ t('index.growthCache', { used: formatBytes(cache.usedBytes), limit: formatBytes(cache.limitBytes) }) }}
+      </p>
+      <p v-if="cache?.archiveError" class="index-error" role="alert">{{ t('index.growthArchiveError', { error: cache.archiveError }) }}</p>
       <label class="index-exit-preference">
         <input type="checkbox" :checked="status?.skipExitIndexSave" :disabled="!connected || !status || preferencePending"
           @change="changeSavePreference">

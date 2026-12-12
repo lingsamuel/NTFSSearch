@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SpaceVolumePicker from './SpaceVolumePicker.vue'
+import SpaceHistory from './SpaceHistory.vue'
 import { fileMenuActions, type FileAction, type IndexStatus, type SpaceAnalysisResult, type SpaceEntry,
-  type SpaceExclusion, type SpaceVolumeCapacity, type SpaceVolumeSettings } from './desktop'
+  type SpaceExclusion, type SpaceHistoryResult, type SpaceVolumeCapacity, type SettingsStatus } from './desktop'
 import { formatCount, formatPercent, t } from './localization'
 import { layoutSpaceItems } from './space-treemap'
 
@@ -16,10 +17,14 @@ const props = defineProps<{
   pathError: string
   indexStatus?: IndexStatus
   capacities: Record<string, SpaceVolumeCapacity>
-  volumeSettings?: SpaceVolumeSettings
+  settings?: SettingsStatus
+  history?: SpaceHistoryResult
+  historyError: string
 }>()
+const showingHistory = defineModel<boolean>('showingHistory', { required: true })
 const emit = defineEmits<{
   view: [root: string, directoryId?: string]
+  history: [path: string, fromMs: number, toMs: number]
   path: [value: string]
   close: []
   settings: []
@@ -299,7 +304,7 @@ function enterFolder(item: SpaceEntry) {
 }
 
 function detailShortcut(event: KeyboardEvent) {
-  if (!event.ctrlKey || event.target instanceof HTMLInputElement) return
+  if (showingHistory.value || !event.ctrlKey || event.target instanceof HTMLInputElement) return
   if (event.key !== '+' && event.key !== '=' && event.key !== '-') return
   event.preventDefault()
   detailLevel.value = Math.max(1, Math.min(3, detailLevel.value + (event.key === '-' ? -1 : 1)))
@@ -308,7 +313,7 @@ function detailShortcut(event: KeyboardEvent) {
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => {
     // 隐藏时沿用上次的尺寸，保留排版和已请求的子目录。
-    if (!props.visible) return
+    if (!props.visible || showingHistory.value) return
     width.value = entry.contentRect.width
     height.value = entry.contentRect.height
   })
@@ -322,25 +327,32 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="space-workspace" :aria-label="t('common.spaceAnalysis')" @keydown="detailShortcut">
+  <section class="space-workspace" :class="{ historical: showingHistory }" :aria-label="t('common.spaceAnalysis')" @keydown="detailShortcut">
     <header class="space-toolbar">
       <button ref="back" type="button" class="outlined-button" :aria-label="t('space.backToSearch')" @click="emit('close')">{{ t('space.backToSearch') }}</button>
       <SpaceVolumePicker :roots="result?.roots ?? []" :root="root" :visible="visible" :capacities="capacities"
-        :settings="volumeSettings" @select="emit('view', $event)" @open="emit('refreshCapacities')" />
-      <div class="space-level-control">
+        :settings="settings" @select="emit('view', $event)" @open="emit('refreshCapacities')" />
+      <div class="space-views" role="group" :aria-label="t('common.spaceAnalysis')">
+        <button type="button" :aria-pressed="!showingHistory" @click="showingHistory = false">{{ t('space.currentUsage') }}</button>
+        <button type="button" :aria-pressed="showingHistory" :disabled="!root || pathPending || (pending && !showingHistory)"
+          @click="showingHistory = true">{{ t('space.history') }}</button>
+      </div>
+      <div v-if="!showingHistory" class="space-level-control">
         <select v-model.number="detailLevel" class="scope-select space-level" :aria-label="t('space.detailLevel')">
           <option v-for="level in 3" :key="level" :value="level">{{ t('space.detailLevelOption', { level: formatCount(level) }) }}</option>
         </select>
         <span class="chevron up flipped" aria-hidden="true"></span>
       </div>
-      <button v-if="result?.exclusions.length" type="button" class="outlined-button"
+      <button v-if="!showingHistory && result?.exclusions.length" type="button" class="outlined-button"
         :disabled="pending || pathPending" popovertarget="space-exclusions" @click.prevent="toggleExclusions">
         {{ t('space.excludedCount', { count: formatCount(result.exclusions.length) }) }}
       </button>
-      <span v-if="folder && !pending" class="space-total">{{ t('space.logicalSize') }} <strong>{{ folder.sizeText }}</strong></span>
-      <button type="button" class="outlined-button" @click="emit('settings')">{{ t('common.settings') }}</button>
+      <span v-if="!showingHistory && folder && !pending" class="space-total">{{ t('space.logicalSize') }} <strong>{{ folder.sizeText }}</strong></span>
+      <button type="button" class="outlined-button space-settings" @click="emit('settings')">{{ t('common.settings') }}</button>
     </header>
-    <form class="space-address" @submit.prevent="openAddress">
+    <SpaceHistory v-if="showingHistory" :result="history" :error="historyError" :root="root" :growth="settings?.growth" :visible="visible"
+      @query="(path, from, to) => emit('history', path, from, to)" />
+    <form v-show="!showingHistory" class="space-address" @submit.prevent="openAddress">
       <div class="space-address-field">
         <input v-model="address" type="text" :aria-label="t('space.folderPath')" :placeholder="t('space.folderPathPlaceholder')"
           autocomplete="off" spellcheck="false" :aria-invalid="!!pathError"
@@ -351,14 +363,14 @@ onBeforeUnmount(() => {
         {{ pathError || t('space.locatingFolder') }}
       </div>
     </form>
-    <nav class="space-breadcrumb" :aria-label="t('space.currentDirectory')">
+    <nav v-show="!showingHistory" class="space-breadcrumb" :aria-label="t('space.currentDirectory')">
       <template v-for="(crumb, position) in pending ? [] : folder?.breadcrumbs" :key="crumb.id">
         <span v-if="position > 0" aria-hidden="true">›</span>
         <span v-if="position === (folder?.breadcrumbs.length ?? 0) - 1" aria-current="location">{{ crumb.name }}</span>
         <button v-else type="button" :title="crumb.name" @click="emit('view', root, crumb.id)">{{ crumb.name }}</button>
       </template>
     </nav>
-    <div ref="map" class="space-map" :aria-busy="pending" @click.capture="completeDoubleClick">
+    <div v-show="!showingHistory" ref="map" class="space-map" :aria-busy="pending" @click.capture="completeDoubleClick">
       <div v-if="message" class="space-message" :role="error ? 'alert' : 'status'">
         <span>{{ message }}</span>
         <button v-if="error && root" type="button" class="outlined-button"
@@ -392,7 +404,7 @@ onBeforeUnmount(() => {
         </template>
       </template>
     </div>
-    <footer class="space-details">
+    <footer v-show="!showingHistory" class="space-details">
       <span v-if="active && !pending && !error" :title="tileTitle(active)">{{ tileTitle(active, true) }}</span>
       <span v-if="folder?.unknownFiles && !pending" class="space-unknown">
         {{ t('space.unknownFiles', { count: formatCount(folder.unknownFiles) }) }}
@@ -429,6 +441,24 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
+.space-workspace.historical { grid-template-rows: auto minmax(0, 1fr); }
+.space-views {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid #c2ccdc;
+  border-radius: 7px;
+  background: var(--surface);
+}
+.space-views button { border: 0; padding: 0 11px; background: transparent; }
+.space-views button + button { border-left: 1px solid var(--border); }
+.space-views button[aria-pressed="true"] { color: #1c409f; background: #dce8ff; font-weight: 600; }
+.space-views button:hover:enabled { background: var(--accent-quiet); }
+.space-views button:disabled { color: var(--muted); }
+.space-views button:focus-visible { outline-offset: -2px; }
+.space-toolbar .space-views button { height: 37px; }
+.space-toolbar .space-settings { margin-left: auto; }
+.space-total + .space-settings { margin-left: 0; }
+
 .space-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -463,19 +493,6 @@ onBeforeUnmount(() => {
 .space-address-field button { flex: none; }
 .space-path-feedback { margin-top: 4px; color: var(--muted); }
 .space-path-feedback[role="alert"] { color: var(--warning); }
-
-.space-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 0 16px;
-  overflow-x: auto;
-  white-space: nowrap;
-}
-.space-breadcrumb button { padding: 2px 4px; border: 0; border-radius: 4px; color: var(--accent); background: transparent; }
-.space-breadcrumb button:hover { background: var(--accent-quiet); }
-.space-breadcrumb [aria-current] { font-weight: 600; }
 
 .space-map { position: relative; margin: 0 16px; overflow: hidden; background: #f5f7fb; border-radius: 6px; }
 .space-message { height: 100%; display: grid; place-content: center; justify-items: center; gap: 9px; color: var(--muted); }

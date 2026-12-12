@@ -20,7 +20,8 @@ internal static class NativePathExclusion
         && IsPortableDataName(name);
 
     internal static bool IsPortableDataName(ReadOnlySpan<char> name) =>
-        MatchesAtomicFile(name, ExitSnapshotStore.FileName) || MatchesAtomicFile(name, DesktopSettings.FileName);
+        MatchesAtomicFile(name, ExitSnapshotStore.FileName) || MatchesAtomicFile(name, DesktopSettings.FileName)
+        || SpaceHistoryArchive.IsArchiveName(name);
 
     private static bool MatchesAtomicFile(ReadOnlySpan<char> name, string file)
     {

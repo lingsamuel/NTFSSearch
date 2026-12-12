@@ -52,6 +52,23 @@ export function t(key: string, parameters: Record<string, string | number> = {})
 const count = computed(() => new Intl.NumberFormat(language.value))
 const percent = computed(() => new Intl.NumberFormat(language.value, { style: 'percent', maximumFractionDigits: 2 }))
 const milliseconds = computed(() => new Intl.NumberFormat(language.value, { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
+const size = computed(() => new Intl.NumberFormat(language.value, { maximumFractionDigits: 2 }))
+const binaryUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
+const dateTime = computed(() => new Intl.DateTimeFormat(language.value, {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+}))
+
+export function formatDateTime(timeMs: number) { return dateTime.value.format(timeMs) }
+
+// 缓存预算以 MiB 配置，沿用同一组二进制单位显示历史数据和估算用量。
+export function formatBytes(bytes: number) {
+  let unit = 0
+  while (Math.abs(bytes) >= 1024 && unit < binaryUnits.length - 1) {
+    bytes /= 1024
+    ++unit
+  }
+  return size.value.format(bytes) + ' ' + binaryUnits[unit]
+}
 
 export function formatCount(value: number) { return count.value.format(value) }
 export function formatPercent(value: number) { return percent.value.format(value) }

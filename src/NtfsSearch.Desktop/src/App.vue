@@ -13,7 +13,7 @@ import {
   type AdvancedSearchCriteria,
   type DesktopMessage, type DesktopRequest, type FileAction, type IndexStatus, type SearchResult, type SearchRow, type SortField,
   type SettingsRequest, type SettingsStatus, type SettingsTab, type SpaceAnalysisResult, type SpaceEntry, type SpaceExclusion,
-  type SpaceVolumeCapacity,
+  type SpaceHistoryResult, type SpaceVolumeCapacity,
 } from './desktop'
 
 const queryInput = ref<HTMLInputElement>()
@@ -48,6 +48,9 @@ const preferencePending = ref(false)
 const showingSpace = ref(false)
 const spaceStarted = ref(false)
 const space = shallowRef<SpaceAnalysisResult>()
+const showingHistory = ref(false)
+const history = shallowRef<SpaceHistoryResult>()
+const historyError = ref('')
 const spaceCapacities = shallowRef<Record<string, SpaceVolumeCapacity>>({})
 const spaceRoot = ref('')
 const spacePending = ref(false)
@@ -64,6 +67,7 @@ const settingsError = ref('')
 let requestId = Date.now()
 let spaceRequestId = requestId
 let spaceCapacityRequestId = 0
+let historyRequestId = 0
 let spaceDetailId = 0
 let unlisten: (() => void) | undefined
 let unlistenOpenSettings: (() => void) | undefined
@@ -83,6 +87,14 @@ const showSpaceCapacities = computed(() => canViewSpace.value && showingSpace.va
 watch([showSpaceCapacities, () => space.value?.roots.join('|')], ([enabled]) => {
   if (enabled) refreshSpaceCapacities()
   else ++spaceCapacityRequestId
+})
+// 历史与当前占用沿用同一个选卷请求。历史页停掉树图汇总，切回时后端按最新选择恢复。
+watch(showingHistory, enabled => {
+  if (showingSpace.value) sendAction({ type: 'spaceVisibility', enabled: !enabled })
+  if (!enabled) {
+    ++historyRequestId
+    history.value = undefined
+  }
 })
 const savePhase = computed(() => {
   const phase = saving.value?.phase ?? 'writing'
@@ -182,6 +194,9 @@ function receive(message: DesktopMessage) {
       spaceError.value = message.error ?? ''
       spacePending.value = false
       spacePathPending.value = false
+      break
+    case 'spaceHistory':
+      if (showingHistory.value && message.requestId === historyRequestId) history.value = message
       break
     case 'spaceCapacities':
       if (showSpaceCapacities.value && message.requestId === spaceCapacityRequestId)
@@ -433,11 +448,20 @@ function openSpace() {
   typeMenu.value?.hidePopover()
   showingSpace.value = true
   if (spaceStarted.value) {
-    sendAction({ type: 'spaceVisibility', enabled: true })
+    if (!showingHistory.value) sendAction({ type: 'spaceVisibility', enabled: true })
   } else {
     spaceStarted.value = true
     viewSpace()
   }
+}
+
+function requestHistory(path: string, fromMs: number, toMs: number) {
+  if (!canViewSpace.value || !spaceRoot.value || !showingHistory.value) return
+  const id = ++historyRequestId
+  history.value = undefined
+  historyError.value = ''
+  void sendRequest({ type: 'spaceHistory', requestId: id, root: spaceRoot.value, path, fromMs, toMs })
+    .catch(error => { if (id === historyRequestId) historyError.value = String(error) })
 }
 
 function refreshSpaceCapacities() {
@@ -481,6 +505,7 @@ function closeSpace() {
 function resetSpace() {
   if (showingSpace.value) void nextTick(() => focusQuery())
   showingSpace.value = spaceStarted.value = false
+  showingHistory.value = false
   space.value = undefined
   sendAction({ type: 'closeSpaceAnalysis', requestId: ++spaceRequestId })
 }
@@ -505,7 +530,7 @@ function restoreSpaceItems(item?: SpaceExclusion) {
 
 function sendAction(request: DesktopRequest) {
   if (!connected.value || saving.value) return
-  showFeedback('')
+  if (request.type !== 'getStatus') showFeedback('')
   void sendRequest(request).catch(error => showFeedback(String(error), true))
 }
 
@@ -661,14 +686,18 @@ onBeforeUnmount(() => {
             <span class="chevron right" aria-hidden="true"></span>
           </button>
         </div>
-        <IndexStatusPanel :status="indexStatus" :connected="connected" :preference-pending="preferencePending || settingsPending"
+        <IndexStatusPanel v-if="!showingSpace && !showingSettings && !showingAdvanced && !saving"
+          :status="indexStatus" :connected="connected" :preference-pending="preferencePending || settingsPending"
+          @refresh="sendAction({ type: 'getStatus' })"
           @save-preference="updateSavePreference" @action="sendAction({ type: $event })" />
       </footer>
       <SpaceAnalysis v-if="spaceStarted" v-show="showingSpace" class="space-page"
+        v-model:showing-history="showingHistory" :history="history" :history-error="fatal || historyError"
+        @history="requestHistory"
         :visible="showingSpace" :result="space" :root="spaceRoot"
         :pending="spacePending && !fatal"
         :error="fatal || spaceError" :path-pending="spacePathPending && !fatal" :path-error="spacePathError"
-        :capacities="spaceCapacities" :volume-settings="settingsStatus" @refresh-capacities="refreshSpaceCapacities"
+        :capacities="spaceCapacities" :settings="settingsStatus" @refresh-capacities="refreshSpaceCapacities"
         :index-status="indexStatus" @view="viewSpace" @path="viewSpace(spaceRoot, '', $event)" @close="closeSpace"
         @settings="openSettings('space')"
         @details="requestSpaceDetails"

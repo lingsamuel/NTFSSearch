@@ -118,6 +118,19 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
   cursor: pointer;
 }
 
+.space-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 16px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.space-breadcrumb button { padding: 2px 4px; border: 0; border-radius: 4px; color: var(--accent); background: transparent; }
+.space-breadcrumb button:hover { background: var(--accent-quiet); }
+.space-breadcrumb [aria-current] { font-weight: 600; }
+
 .results-panel { position: relative; min-height: 0; }
 
 .results-scroll {
@@ -388,6 +401,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
   right: 10px;
   bottom: 45px;
   width: min(458px, calc(100vw - 20px));
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   padding: 14px;
   outline: 0;
   font-size: 13px;

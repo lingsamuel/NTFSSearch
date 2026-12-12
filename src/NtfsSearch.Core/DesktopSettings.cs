@@ -9,6 +9,7 @@ internal sealed record DesktopSettings(bool SkipExitIndexSave = false, bool? Sea
     bool ShowSpaceVolumeCapacity = true, bool SpaceVolumeShowFree = false, bool SpaceVolumeCapacityBar = true,
     string Language = DesktopSettings.AutomaticLanguage)
 {
+    public GrowthSettings Growth { get; init; } = new();
     internal const string FileName = "settings.json";
     internal const string AutomaticLanguage = "auto";
 
@@ -21,8 +22,9 @@ internal sealed record DesktopSettings(bool SkipExitIndexSave = false, bool? Sea
     {
         string path = Path.Combine(directory, FileName);
         if (!AtomicFile.ExistsWithReplaceGrace(path)) return new();
-        return JsonSerializer.Deserialize<DesktopSettings>(AtomicJson.ReadText(path))
+        var saved = JsonSerializer.Deserialize<DesktopSettings>(AtomicJson.ReadText(path))
             ?? throw new JsonException("应用设置为空。");
+        return saved.Growth is { Valid: true } ? saved : saved with { Growth = new() };
     }
 
     internal void Save(string directory)

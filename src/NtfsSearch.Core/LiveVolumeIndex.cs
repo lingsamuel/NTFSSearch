@@ -10,6 +10,8 @@ public sealed class LiveVolumeIndex
     }
     internal DirectoryGraph DirectoryGraph { get; private set; }
     private static readonly DirectoryNode DeletedDirectory = new(0, ReadOnlyMemory<char>.Empty, Deleted: true);
+    // 仅跟踪在线监控的完整 USN 批次，在索引发布后结算。
+    internal SpaceChangeBatch? SpaceChanges { get; set; }
     private DirectoryAncestryFilter? ancestryFilter;
     private SearchIndex[] layers;
     public IReadOnlyList<SearchIndex> Layers => Array.AsReadOnly(Volatile.Read(ref layers));
@@ -128,6 +130,8 @@ public sealed class LiveVolumeIndex
             {
                 if (hidden is not null && (hidden[id / 64] & (1UL << (id % 64))) != 0) return false;
                 if (!ownsHidden) { hidden = hidden is null ? new ulong[(int)(((long)layer.Count + 63) / 64)] : (ulong[])hidden.Clone(); ownsHidden = true; }
+                if (SpaceChanges is not null && !layer.Records[id].IsDirectory)
+                    SpaceChanges.Touch(layer.FileReferences![id]);
                 hidden![id / 64] |= 1UL << (id % 64);
                 return true;
             }
@@ -162,6 +166,7 @@ public sealed class LiveVolumeIndex
                 token.ThrowIfCancellationRequested();
                 string? parent = ResolveDirectory(link.ParentReference, graph, resolved, token);
                 if (parent is null) continue;
+                if (!file.IsDirectory) SpaceChanges?.Touch(file.FileReference);
                 builder.Add(parent, link.Name, file.Size, file.ModifiedUtcTicks, file.IsDirectory, file.FileReference, link.ParentReference, file.CreatedUtcTicks);
                 added++;
             }
@@ -234,6 +239,7 @@ public sealed class LiveVolumeIndex
             {
                 if (ReferenceEquals(paths, layer.Directories)) paths = (string[])paths.Clone();
                 paths[d] = path;
+                SpaceChanges?.MoveDirectory(reference, path);
             }
         }
         return paths;

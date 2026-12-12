@@ -7,7 +7,7 @@ namespace NtfsSearch.App;
 
 internal sealed partial class MemoryVolumeBackend(SearchCatalog catalog,
     Func<CancellationToken, Action<NtfsVolume, bool, int>, Action<NtfsVolume, IndexMetadata>, IEnumerable<ExitSnapshotVolume>> startup,
-    string? cacheDirectory = null, IndexMetadata metadata = IndexMetadata.All)
+    string? cacheDirectory = null, IndexMetadata metadata = IndexMetadata.All, SpaceHistory? history = null)
 {
     private readonly object gate = new();
     private readonly Dictionary<string, VolumeState> volumes = new(StringComparer.Ordinal);
@@ -74,6 +74,11 @@ internal sealed partial class MemoryVolumeBackend(SearchCatalog catalog,
             lock (gate) return discovered && restored && volumes.Count > 0
                 && volumes.Values.All(v => v.Confirmed && !v.NeedsScan && v.View is not null);
         }
+    }
+
+    internal NtfsVolume[] MonitoredVolumes()
+    {
+        lock (gate) return volumes.Values.Where(v => v.Monitoring).Select(v => v.Volume).ToArray();
     }
 
     internal IReadOnlyList<ExitSnapshotVolume> CapturePublishedViews()

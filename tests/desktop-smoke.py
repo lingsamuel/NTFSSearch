@@ -153,6 +153,51 @@ def check_skip_exit_save(command):
         assert snapshot.read_bytes() != previous
 
 
+def check_space_history(command):
+    artifacts = Path(__file__).resolve().parents[1] / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=artifacts) as directory:
+        data = Path(directory)
+        (data / "settings.json").write_text('{"SkipExitIndexSave":true}', encoding="utf-8")
+        env = os.environ | {"NTFS_SEARCH_TEST_DATA": directory}
+        env.pop("NTFS_SEARCH_PORT", None)
+        begin = int(time.time() * 1000)
+        observed = []
+
+        def verify(backend, send, receive):
+            send(dict(type="getSettings"))
+            settings = receive("settingsStatus")
+            assert settings["growth"]["writeMinutes"] == 480
+            if not observed:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    send(dict(type="getStatus"))
+                    status = receive("status", lambda event: event["volumesReady"] == 2)
+                    cache = status["growthCache"]
+                    assert cache["limitBytes"] == 128 << 20, status
+                    if cache["usedBytes"] > 0:
+                        break
+                    time.sleep(0.25)
+                assert cache["usedBytes"] > 0
+                assert not list(data.glob("*.ntgrowth"))
+            send(dict(type="spaceHistory", requestId=1, root="C:\\", fromMs=begin, toMs=int(time.time() * 1000) + 1))
+            result = receive("spaceHistory")
+            assert result["error"] is None and result["coverage"], result
+            first = result["samples"][0]
+            assert first["freeBytes"] == 256 << 30
+            observed.append(first)
+            send(dict(type="quit"))
+            assert receive("quit-complete").get("error") is None
+            assert backend.wait(timeout=10) == 0
+            assert not (data / "index.ntsnap").exists()
+            assert list(data.glob("*.ntgrowth"))
+
+        check_backend(command, env, verify_quit=verify)
+        check_backend(command, env, verify_quit=verify)
+        assert observed[0] == observed[1]
+        print("历史缓存、后台采样、跳过索引保存时独立归档及重启回读通过。")
+
+
 def check_space_capacity_settings(command):
     artifacts = Path(__file__).resolve().parents[1] / "artifacts"
     artifacts.mkdir(exist_ok=True)
@@ -277,6 +322,8 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--search-extensions"]:
     check_search_extensions(sys.argv[2:])
 elif __name__ == "__main__" and sys.argv[1:2] == ["--localization"]:
     check_localization(sys.argv[2:])
+elif __name__ == "__main__" and sys.argv[1:2] == ["--space-history"]:
+    check_space_history(sys.argv[2:])
 elif __name__ == "__main__" and sys.argv[1:2] == ["--space-capacity-settings"]:
     check_space_capacity_settings(sys.argv[2:])
 elif __name__ == "__main__":

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { defaultSpaceVolumeSettings, type SettingsRequest, type SettingsStatus, type SettingsTab } from './desktop'
+import { defaultGrowthSettings, defaultSpaceVolumeSettings, type SettingsRequest, type SettingsStatus, type SettingsTab } from './desktop'
 import { availableLanguages, t } from './localization'
 
 const props = defineProps<{
@@ -37,6 +37,11 @@ const defaultIndexSettings = { precomputeSort: true, indexCreationTime: false, i
 const indexSettings = reactive({ ...defaultIndexSettings })
 const spaceVolumeSettings = reactive({ ...defaultSpaceVolumeSettings })
 const spaceVolumeOptions = ['showSpaceVolumeCapacity', 'spaceVolumeShowFree', 'spaceVolumeCapacityBar'] as const
+const growth = reactive({ ...defaultGrowthSettings })
+const recordingFields = ['perVolumeMiB', 'limitMiB', 'bucketMinutes', 'sampleMinutes'] as const
+const archiveFields = ['writeMinutes', 'days', 'diskMiB'] as const
+const growthFields = [...recordingFields, ...archiveFields] as const
+const growthError = ref<typeof growthFields[number]>()
 const capacityDisplay = computed({
   get: () => spaceVolumeSettings.spaceVolumeShowFree ? 'free' : 'used',
   set: value => { spaceVolumeSettings.spaceVolumeShowFree = value === 'free' },
@@ -53,6 +58,7 @@ const serviceState = computed(() => {
   return t(props.status.enabled ? 'settings.serviceStopped' : 'settings.serviceDisabled')
 })
 const error = computed(() => portError.value ? t('settings.portError')
+  : growthError.value ? t('backend.history.invalidSettings')
   : props.error || (!busy.value && props.status?.error) || '')
 const curl = computed(() => props.status?.address
   ? String.raw`curl -sS --json '{"text":"C:\\Windows\\explorer.exe","limit":1}' ${props.status.address}/v1/search`
@@ -75,6 +81,12 @@ watch(() => props.status, status => {
   }
   for (const key of spaceVolumeOptions) {
     if (!saved || status[key] !== saved[key]) spaceVolumeSettings[key] = status[key] ?? defaultSpaceVolumeSettings[key]
+  }
+  for (const key of ['enabled', 'archive'] as const) {
+    if (!saved || status.growth[key] !== saved.growth[key]) growth[key] = status.growth[key]
+  }
+  for (const key of growthFields) {
+    if (!saved || status.growth[key] !== saved.growth[key]) growth[key] = status.growth[key]
   }
   saved = status
 }, { immediate: true })
@@ -101,6 +113,7 @@ function navigateTabs(event: KeyboardEvent) {
 }
 
 function save() {
+  growthError.value = undefined
   const value = Number(port.value)
   if (props.status?.searchServiceAvailable && (!Number.isInteger(value) || value < 1 || value > 65535)) {
     portError.value = true
@@ -109,9 +122,17 @@ function save() {
     return
   }
   portError.value = false
+  const invalid = growthFields.find(key => !Number.isInteger(growth[key]) || growth[key] < 1 || growth[key] > 2147483647)
+  if (invalid) {
+    growthError.value = invalid
+    tab.value = 'space'
+    void nextTick(() => settingsScroll.value?.querySelector<HTMLInputElement>(`[name=growth-${invalid}]`)?.focus())
+    return
+  }
   const service = props.status?.searchServiceAvailable ? { enabled: enabled.value, port: value } : {}
   emit('request', { type: 'applySettings', ...service, language: language.value,
-    searchDirectorySizes: searchDirectorySizes.value, skipExitIndexSave: !saveExitIndex.value, ...indexSettings, ...spaceVolumeSettings })
+    searchDirectorySizes: searchDirectorySizes.value, skipExitIndexSave: !saveExitIndex.value,
+    ...indexSettings, ...spaceVolumeSettings, growth: { ...growth } })
 }
 
 function restart() {
@@ -201,6 +222,20 @@ defineExpose({ focusBack })
               <input v-model="spaceVolumeSettings.spaceVolumeCapacityBar" name="space-volume-capacity-bar" type="checkbox"
                 :disabled="!spaceVolumeSettings.showSpaceVolumeCapacity">{{ t('settings.capacityBar') }}
             </label>
+            <div v-for="group in ['enabled', 'archive'] as const" :key="group" class="growth-group">
+              <label class="settings-toggle">
+                <input v-model="growth[group]" :name="'growth-' + group" type="checkbox">{{ t('settings.growth.' + group) }}
+              </label>
+              <p class="settings-note">{{ t('settings.growth.' + group + 'Note') }}</p>
+              <div class="growth-fields">
+                <label v-for="key in group === 'enabled' ? recordingFields : archiveFields" :key="key" class="settings-port">
+                  {{ t('settings.growth.' + key) }}
+                  <input v-model.number="growth[key]" :name="'growth-' + key" type="number" min="1" max="2147483647" step="1" required
+                    :aria-invalid="growthError === key || undefined" :aria-describedby="growthError === key ? 'settings-error' : undefined"
+                    @input="growthError = undefined">
+                </label>
+              </div>
+            </div>
           </section>
           <section v-if="status?.searchServiceAvailable" v-show="tab === 'service'" id="settings-panel-service"
             class="settings-service" role="tabpanel" aria-labelledby="service-settings-title">
@@ -295,6 +330,16 @@ defineExpose({ focusBack })
   font-variant-numeric: tabular-nums;
 }
 .settings-port input { width: 104px; }
+.growth-group { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.growth-group .settings-toggle { font-weight: 600; }
+.growth-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 8px 28px;
+  margin-top: 10px;
+}
+.growth-fields label { justify-content: space-between; margin: 0; }
+.growth-fields input[aria-invalid="true"] { border-color: var(--warning); }
 .settings-select select:disabled { color: var(--muted); }
 .settings-port input:focus { outline: 1px solid var(--accent); }
 .settings-status { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 16px 0 0; }

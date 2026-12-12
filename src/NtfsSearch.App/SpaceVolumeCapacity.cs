@@ -5,12 +5,14 @@ namespace NtfsSearch.App;
 
 internal sealed record SpaceVolumeCapacity(double UsedFraction, string UsedText, string FreeText, string TotalText)
 {
+    internal long FreeBytes { get; private init; }
+
     internal static SpaceVolumeCapacity? FromBytes(long total, long free)
     {
         if (total <= 0 || free < 0 || free > total) return null;
         long used = total - free;
         return new((double)used / total, FileSizeDisplay.Format((Int128)used),
-            FileSizeDisplay.Format((Int128)free), FileSizeDisplay.Format((Int128)total));
+            FileSizeDisplay.Format((Int128)free), FileSizeDisplay.Format((Int128)total)) { FreeBytes = free };
     }
 
     // 容量和已发布索引必须来自同一卷，盘符被重新分配时只显示盘符。

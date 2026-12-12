@@ -13,6 +13,11 @@ internal sealed class SearchHost
     private readonly bool saveDemoSnapshot;
     private volatile MemoryVolumeBackend? windowsBackend;
 
+    internal SpaceHistory? History { get; set; }
+
+    internal NtfsVolume[] MonitoredVolumes() => windowsBackend?.MonitoredVolumes()
+        ?? CaptureAnalysisVolumes().Select(item => item.Volume).ToArray();
+
     internal SearchCatalog Catalog => catalog;
     internal IndexMetadata Metadata { get; private set; } = IndexMetadata.All;
     internal CollectorMetrics? Metrics => windowsBackend?.Metrics;
@@ -119,7 +124,7 @@ internal sealed class SearchHost
             return;
         }
 
-        var backend = new MemoryVolumeBackend(catalog, ReadStartup, cacheDirectory, Metadata);
+        var backend = new MemoryVolumeBackend(catalog, ReadStartup, cacheDirectory, Metadata, History);
         backend.StatusChanged += () => StatusChanged?.Invoke();
         backend.Progress += (message, failure) => Progress?.Invoke(message, failure);
         backend.FileActivity += (key, parents) => FileActivity?.Invoke(key, parents);

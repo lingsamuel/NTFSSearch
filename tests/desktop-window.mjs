@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const [executable, artifacts, mode = '--desktop-test'] = process.argv.slice(2)
-if (!executable || !artifacts) throw new Error('用法：node tests/desktop-window.mjs <exe> <报告目录> [--desktop-benchmark | --cached-fixture | --tray | --search-results | --desktop-interaction | --native-file-drag | --search-delete | --search-file-commands | --search-service-settings | --without-http | --index-memory-settings | --exit-save-skip | --space-flash | --space-interaction | --space-capacity-settings | --advanced-search | --localization]')
+if (!executable || !artifacts) throw new Error('用法：node tests/desktop-window.mjs <exe> <报告目录> [--desktop-benchmark | --cached-fixture | --tray | --search-results | --desktop-interaction | --native-file-drag | --search-delete | --search-file-commands | --search-service-settings | --without-http | --index-memory-settings | --exit-save-skip | --space-flash | --space-interaction | --space-capacity-settings | --space-history | --advanced-search | --localization]')
 
 const output = resolve(artifacts)
 await mkdir(output, { recursive: true })
@@ -26,6 +26,7 @@ const exitSaveSkipTest = mode === '--exit-save-skip'
 const spaceFlashTest = mode === '--space-flash'
 const spaceInteractionTest = mode === '--space-interaction'
 const spaceCapacitySettingsTest = mode === '--space-capacity-settings'
+const spaceHistoryTest = mode === '--space-history'
 const advancedSearchTest = mode === '--advanced-search'
 const localizationTest = mode === '--localization'
 const testData = join(output, trayTest ? 'TrayData' : searchServiceSettingsTest ? 'SearchServiceData'
@@ -51,7 +52,7 @@ if (trayTest || searchServiceSettingsTest) {
 }
 await new Promise(resolve => portProbe.close(resolve))
 const applicationArgs = mode === '--cached-fixture' ? []
-  : [trayTest || searchResultsTest || desktopInteractionTest || nativeFileDragTest || searchDeleteTest || fileCommandsTest || searchServiceSettingsTest || withoutHttpTest || indexMemorySettingsTest || exitSaveSkipTest || spaceFlashTest || spaceInteractionTest || spaceCapacitySettingsTest || advancedSearchTest || localizationTest ? '--desktop-test' : mode]
+  : [trayTest || searchResultsTest || desktopInteractionTest || nativeFileDragTest || searchDeleteTest || fileCommandsTest || searchServiceSettingsTest || withoutHttpTest || indexMemorySettingsTest || exitSaveSkipTest || spaceFlashTest || spaceInteractionTest || spaceCapacitySettingsTest || spaceHistoryTest || advancedSearchTest || localizationTest ? '--desktop-test' : mode]
 const applicationEnv = {
   ...process.env,
   ...(apiPort ? { NTFS_SEARCH_PORT: String(apiPort) } : {}),
@@ -872,7 +873,7 @@ async function verifySearchServiceSettings() {
   const quickSkip = '.index-exit-preference input[type=checkbox]'
   const checked = selector => evaluate(`document.querySelector('${selector}').checked`)
   const toggle = selector => evaluate(`document.querySelector('${selector}').click()`)
-  const portInput = '.settings-workspace input[type=number]'
+  const portInput = '.settings-service input[type=number]'
   const setPort = value => evaluate(`(() => {
     const field = document.querySelector('${portInput}');
     field.value = '${value}';
@@ -1319,6 +1320,111 @@ async function verifySpaceCapacitySettings() {
   assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).SpaceVolumeShowFree, true)
 }
 
+async function verifySpaceHistory() {
+  await evaluate(`(async () => {
+    const event = 'backend-message';
+    const ids = Object.getOwnPropertyNames(window.__internal_unstable_listeners_object_id__[event]).map(Number);
+    const tauri = window.__TAURI_INTERNALS__;
+    window.historyResults = [];
+    window.cacheUpdates = [];
+    const handler = tauri.transformCallback(({ payload }) => {
+      if (payload.type === 'spaceHistory') window.historyResults.push(payload);
+      if (payload.type === 'status' && payload.growthCache) window.cacheUpdates.push(payload.growthCache);
+    });
+    await tauri.invoke('plugin:event|listen', { event, target: { kind: 'Any' }, handler });
+    window.showHistory = payload => window.__internal_unstable_listeners_function_id__({ event, payload }, ids);
+  })()`)
+  const cache = () => evaluate("document.querySelector('#index-panel .growth-cache')?.textContent.trim()")
+  await click('索引状态')
+  await until(async () => (await cache())?.includes('128 MiB'), '演示卷共享 128 MiB 缓存')
+  assert.match(await cache(), /估算.*共享预算/)
+  await until(() => evaluate('window.cacheUpdates.length >= 2'), '展开期间刷新缓存用量')
+  await click('关闭索引状态')
+
+  await click('空间分析')
+  await until(() => visible('.space-total'), '载入演示卷')
+  await click('历史变化')
+  const response = index => until(() => evaluate(`window.historyResults[${index}]`), '空间历史查询返回')
+  const first = await response(0)
+  assert.equal(first.root, 'C:\\')
+  assert.equal(first.error, null)
+  assert.equal(first.toMs - first.fromMs, 86400000)
+
+  const edit = (name, value, event = 'input') => evaluate(`(() => {
+    const field = document.querySelector('[name=${name}]');
+    field.value = '${value}';
+    field.dispatchEvent(new Event('${event}', { bubbles: true }));
+  })()`)
+  await edit('history-range', 'custom', 'change')
+  await edit('history-start', '2025-12-01T09:20')
+  await edit('history-end', '2025-12-01T09:19')
+  await click('应用')
+  assert.equal(await visible('.history-controls [role=alert]'), true, '拦截倒置的时间范围')
+  await edit('history-end', '2025-12-01T10:37')
+  await click('应用')
+  const custom = await response(1)
+  assert.equal(custom.toMs - custom.fromMs, 77 * 60000)
+  assert.equal(await visible('.history-table'), false)
+  assert.match(await evaluate("document.querySelector('.history-coverage').textContent"), /没有记录/)
+  // 在真实查询结果上补入可控的历史变化，验证曲线不跨过停机缺口，移动也不计入净增长。
+  const minute = n => custom.fromMs + n * 60000
+  const MiB = 1024 * 1024
+  const fixture = { ...custom, partial: true, coarse: true, resolutionMs: 1200000,
+    coverage: [{ startMs: minute(0), endMs: minute(20) }, { startMs: minute(55), endMs: minute(77) }],
+    samples: [0, 20, 55, 66, 76].map((n, i) => ({ timeMs: minute(n), freeBytes: [16, 7, 14, 1, 9][i] * MiB })),
+    rows: [
+      { name: '缓存', path: 'C:\\缓存\\', added: 8 * MiB, released: 2 * MiB, movedIn: 4 * MiB, movedOut: MiB, direct: false },
+      { name: '', path: custom.root, added: MiB, released: MiB, movedIn: 0, movedOut: 0, direct: true },
+    ] }
+  await evaluate(`window.showHistory(${JSON.stringify(fixture)})`)
+  assert.equal(await evaluate("document.querySelectorAll('.history-chart polyline').length"), 2)
+  await evaluate(`document.querySelector('.history-chart [role=slider]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))`)
+  assert.match(await evaluate("document.querySelector('.history-chart figcaption').textContent"), /1 MiB$/)
+  assert.match(await evaluate("document.querySelector('.history-coverage').textContent"), /20 分钟.*缺口.*无法精确拆分/s)
+  const rows = () => evaluate("Array.from(document.querySelectorAll('.history-table tbody tr'), row => Array.from(row.cells, cell => cell.textContent.trim()))")
+  assert.deepEqual(await rows(), [
+    ['缓存', '+6 MiB', '8 MiB', '2 MiB', '4 MiB', '1 MiB'],
+    ['本目录中的文件', '0 B', '1 MiB', '1 MiB', '0 B', '0 B'],
+  ])
+  await screenshot('space-history.png')
+  await click('缓存')
+  const nested = await response(2)
+  assert.equal(nested.path, fixture.rows[0].path)
+  assert.equal(nested.fromMs, custom.fromMs)
+  await evaluate(`window.showHistory(${JSON.stringify(fixture)})`)
+  assert.deepEqual(await rows(), [], '旧请求不能覆盖当前目录')
+  await click('C:\\')
+  assert.equal((await response(3)).path, 'C:\\')
+  await click('分析磁盘')
+  await evaluate("document.querySelector('#space-volume-options button:last-child').click()")
+  assert.equal((await response(4)).root, 'D:\\')
+  await click('当前占用')
+  await until(() => visible('.space-total'), '返回选中卷的树图')
+
+  const ready = () => evaluate("document.querySelector('.settings-footer button')?.disabled === false")
+  const writeInterval = () => evaluate("document.querySelector('[name=growth-writeMinutes]').value")
+  await clickButton('设置')
+  await until(ready, '载入空间设置')
+  assert.equal(await writeInterval(), '480')
+  await edit('growth-writeMinutes', 0)
+  await click('保存并应用')
+  assert.equal(await evaluate('document.activeElement.name'), 'growth-writeMinutes')
+  await edit('growth-writeMinutes', 720)
+  await edit('growth-perVolumeMiB', 12)
+  await edit('growth-limitMiB', 20)
+  await click('搜索')
+  await click('保存并应用')
+  await until(ready, '保存空间历史设置')
+  await click('返回')
+  await clickButton('设置')
+  await until(ready, '重新读取空间历史设置')
+  assert.equal(await writeInterval(), '720')
+  await click('返回')
+  await click('返回搜索')
+  await click('索引状态')
+  await until(async () => (await cache())?.includes('20 MiB'), '每卷 12 MiB 受共享预算上限 20 MiB 约束')
+}
+
 async function verifyLocalization(total) {
   const language = "document.querySelector('select[name=language]')"
   const currentLanguage = () => evaluate('document.documentElement.lang')
@@ -1483,6 +1589,8 @@ try {
     await verifySpaceInteraction()
   } else if (spaceCapacitySettingsTest) {
     await verifySpaceCapacitySettings()
+  } else if (spaceHistoryTest) {
+    await verifySpaceHistory()
   } else if (localizationTest) {
     await verifyLocalization(total)
   } else if (withoutHttpTest) {
@@ -1864,6 +1972,7 @@ try {
   else if (spaceFlashTest) console.log('Windows 空间分析自动及手动展开、同批多处闪烁、收起回退通过。')
   else if (spaceInteractionTest) console.log('Windows 空间分析右键、返回搜索后恢复会话以及前台激活通过。')
   else if (spaceCapacitySettingsTest) console.log('Windows 磁盘容量、背景比例、键盘选盘和跨标签保存通过。')
+  else if (spaceHistoryTest) console.log('Windows 空间历史查询、区间缺口、目录下钻和共享缓存设置通过。')
   else if (localizationTest) console.log('Windows 系统语言、界面即时切换、搜索状态和重启偏好通过。')
   else console.log(benchmark ? 'Windows 桌面性能采样与退出通过。' : 'Windows 桌面搜索、交互和退出通过。')
 } finally {

@@ -187,6 +187,9 @@ internal sealed partial class MemoryVolumeBackend
                     fileParents ??= [];
                     live.CollectFileParents(change.Transaction, fileParents);
                 }
+                // 初扫和从退出水位补读不属于本次在线观察期。
+                if (ready && history is { Enabled: true } && change.Transaction.Files.Count > 0)
+                    live.SpaceChanges = new();
                 changed |= live.Apply(change, token);
                 changed |= live.CompactIfNeeded(token);
                 bool caughtUp = live.Position!.NextUsn >= target.NextUsn;
@@ -223,6 +226,7 @@ internal sealed partial class MemoryVolumeBackend
         {
             lock (gate)
             {
+                history?.Interrupt(volume.Volume.Id);
                 volume.WatchStop = null;
                 volume.Monitoring = false;
                 lifetime.Dispose();
@@ -270,9 +274,13 @@ internal sealed partial class MemoryVolumeBackend
         bool scanned = false, bool monitoring = false, DesktopText? status = null,
         SpaceActivityObservation? observation = null, HashSet<ulong>? fileParents = null)
     {
+        var batch = live.SpaceChanges;
+        live.SpaceChanges = null;
+        IReadOnlyList<SearchIndex>? previous;
         lock (gate)
         {
             if (!IsCurrent(volume, generation)) return;
+            previous = volume.View?.Layers;
             var layers = live.Layers;
             volume.View = new(volume.Volume, live.Position!, layers);
             volume.Graph = live.DirectoryGraph;
@@ -281,6 +289,12 @@ internal sealed partial class MemoryVolumeBackend
             volume.Monitoring = monitoring;
             if (status is not null) volume.Status = new(volume.Volume.Root, status);
             if (changed) catalog.PublishLayers(volume.Key, layers, null, volume.Volume.Id);
+        }
+        // 先发布搜索结果，历史结算不持有卷集合锁。失败或被新代次淘汰的批次不会留下记录。
+        if (changed && batch is not null && previous is not null)
+        {
+            var changes = batch.Measure(previous, live.Layers);
+            history!.RecordBatch(volume.Volume.Id, changes, batch.Incomplete);
         }
         if (observation is not null && fileParents is { Count: > 0 }) FileActivity?.Invoke(observation, fileParents);
         if (status is not null) StatusChanged?.Invoke();

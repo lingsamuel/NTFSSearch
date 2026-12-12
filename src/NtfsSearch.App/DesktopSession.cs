@@ -5,7 +5,7 @@ using NtfsSearch.Core;
 
 namespace NtfsSearch.App;
 
-internal sealed class DesktopSession
+internal sealed partial class DesktopSession
 {
     private const int PageSize = 200;
     private static readonly TimeSpan RefreshWindow = TimeSpan.FromMilliseconds(200);
@@ -58,6 +58,8 @@ internal sealed class DesktopSession
         enableServiceByDefault = !isDemo || LocalSearchEndpoint.IsPortOverridden(portOverride);
         searchService = new(host, portOverride, () => locale);
 #endif
+        history = new(settingsDirectory, TimeProvider.System);
+        host.History = history;
         spaceAnalysis = new(host, publish, Post, () => locale);
         directorySizes = new(host.Catalog, host.CaptureAnalysisVolumes, QueueDirectoryRefresh);
     }
@@ -119,6 +121,8 @@ internal sealed class DesktopSession
         var exitSave = new ExitSave(publish);
         _ = ReadInputAsync(input, exitSave, lifetime.Token, inputLifetime.Token);
         Task automatic = Task.Run(() => ObserveAutomaticAsync(lifetime.Token));
+        Task historyWorker = Task.WhenAll(Task.Run(() => ObserveHistoryAsync(lifetime.Token)),
+            Task.Run(() => ArchiveHistoryAsync(lifetime.Token)));
         Task folderSizes = Task.Run(() => directorySizes.RunAsync(lifetime.Token));
         string? exitError = null;
         try
@@ -137,13 +141,19 @@ internal sealed class DesktopSession
                 var activeSearch = search;
                 activeSearch?.Cancel();
                 await lifetime.CancelAsync();
-                await Task.WhenAll(automatic, folderSizes, searchTask ?? Task.CompletedTask,
+                await Task.WhenAll(automatic, folderSizes, historyWorker, historyQuery ?? Task.CompletedTask, searchTask ?? Task.CompletedTask,
                     fileExtensionTask ?? Task.CompletedTask, spaceAnalysis.StopAsync(), StopSettingsAsync(exitSave));
+                historyCancellation?.Dispose();
                 directorySizes.Dispose();
                 activeSearch?.Dispose();
                 fileExtensionCancellation?.Dispose();
             }
 
+            if (quitRequested)
+            {
+                history.Flush(exiting: true);
+                if (history.Status.ArchiveError is string message) exitError = message;
+            }
             if (quitRequested && !settings.SkipExitIndexSave)
                 try { host.SaveExitSnapshot(exitSave.ReportWritten, exitSave.Token, exitSave.BeginCommit); }
                 catch (OperationCanceledException) when (exitSave.Token.IsCancellationRequested) { }
@@ -241,6 +251,12 @@ internal sealed class DesktopSession
                         SaveSettings(settings with { SkipExitIndexSave = request.SkipExitIndexSave });
                         return Task.CompletedTask;
                     }, exitPreference: true);
+                    break;
+                case "getStatus":
+                    PublishStatus();
+                    break;
+                case "spaceHistory":
+                    RequestHistory(request, token);
                     break;
                 case "getSettings":
                     publish(settingsStatus);
@@ -585,6 +601,7 @@ internal sealed class DesktopSession
 
     private void PublishStatus()
     {
+        ConfigureHistory();
         var metrics = host.Metrics;
         publish(new
         {
@@ -594,7 +611,7 @@ internal sealed class DesktopSession
             ScanLimit = metrics?.ScanLimit,
             Refreshing = refreshing, DiscoveryComplete = discoveryComplete, CollectionCancelled = collectionCancelled,
             settings.SkipExitIndexSave, IndexFileSize = IndexesFileSize, IndexModifiedTime = IndexesModifiedTime,
-            IndexCreationTime = IndexesCreationTime,
+            IndexCreationTime = IndexesCreationTime, GrowthCache = history.Enabled ? history.Status : null,
             Progress = locale.Text(progress), Error = locale.Text(indexError)
         });
     }
@@ -631,9 +648,9 @@ internal sealed class DesktopSession
                     locale = DesktopLocale.Resolve(settings.Language);
                     RefreshDirectorySizePreference();
                     PublishSettingsStatus(error);
+                    PublishStatus();
                     if (locale != previousLocale)
                     {
-                        PublishStatus();
                         if (displayedPage == options) PublishDirectorySizes(options);
                         if (queryLimitError is { } limitError) PublishError("query", locale.Text(limitError), options.RequestId);
                         spaceAnalysis.RefreshLocale();
@@ -655,8 +672,10 @@ internal sealed class DesktopSession
     {
         if (request.SearchDirectorySizes is not bool includeDirectories)
             throw new ArgumentException(locale.Text("backend.settings.incomplete"));
+        if (request.Growth is { Valid: false }) throw new ArgumentException(locale.Text("backend.history.invalidSettings"));
         var next = settings with
         {
+            Growth = request.Growth ?? settings.Growth,
             SearchDirectorySizes = includeDirectories,
             SkipExitIndexSave = request.SkipExitIndexSave,
             PrecomputeSort = request.PrecomputeSort ?? settings.PrecomputeSort,
@@ -703,7 +722,7 @@ internal sealed class DesktopSession
             Busy: false, error, settings.SearchDirectorySizes, settings.SkipExitIndexSave,
             settings.PrecomputeSort, settings.IndexCreationTime, settings.IndexModifiedTime, settings.IndexFileSize,
             settings.Metadata != host.Metadata, settings.ShowSpaceVolumeCapacity, settings.SpaceVolumeShowFree,
-            settings.SpaceVolumeCapacityBar, settings.Language, locale.Tag);
+            settings.SpaceVolumeCapacityBar, settings.Language, locale.Tag, settings.Growth);
         publish(settingsStatus);
     }
 
@@ -814,6 +833,7 @@ internal sealed class DesktopSession
         {
             if (settingsDirectory is not null) next.Save(settingsDirectory);
             settings = next;
+            ConfigureHistory();
             host.SortPrecompute.SetEnabled(next.PrecomputeSort);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
@@ -829,7 +849,7 @@ internal sealed class DesktopSession
     private sealed record SettingsStatus(bool SearchServiceAvailable, bool Enabled, int Port, string? Address, bool PortOverridden,
         bool Running, bool Busy, string? Error, bool SearchDirectorySizes, bool SkipExitIndexSave,
         bool PrecomputeSort, bool IndexCreationTime, bool IndexModifiedTime, bool IndexFileSize, bool IndexRestartRequired,
-        bool ShowSpaceVolumeCapacity, bool SpaceVolumeShowFree, bool SpaceVolumeCapacityBar, string Language, string EffectiveLanguage)
+        bool ShowSpaceVolumeCapacity, bool SpaceVolumeShowFree, bool SpaceVolumeCapacityBar, string Language, string EffectiveLanguage, GrowthSettings Growth)
     {
         public string Type => "settingsStatus";
     }
@@ -843,5 +863,6 @@ internal sealed class DesktopSession
         bool? IndexModifiedTime = null, bool? IndexFileSize = null, bool? ShowSpaceVolumeCapacity = null,
         bool? SpaceVolumeShowFree = null, bool? SpaceVolumeCapacityBar = null, bool IncludeFiles = true, bool IncludeDirectories = true,
         long? MinSizeBytes = null, long? MaxSizeBytes = null, DateOnly? CreatedFrom = null, DateOnly? CreatedThrough = null,
-        DateOnly? ModifiedFrom = null, DateOnly? ModifiedThrough = null, string? Language = null);
+        DateOnly? ModifiedFrom = null, DateOnly? ModifiedThrough = null, string? Language = null,
+        GrowthSettings? Growth = null, long FromMs = 0, long ToMs = 0);
 }

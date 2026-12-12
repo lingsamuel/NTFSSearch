@@ -61,6 +61,7 @@ export interface IndexStatus {
   indexCreationTime: boolean
   indexModifiedTime: boolean
   indexFileSize: boolean
+  growthCache: { usedBytes: number; limitBytes: number; archiveError: string | null } | null
   progress: string | null
   error: string | null
 }
@@ -124,6 +125,27 @@ export const defaultSpaceVolumeSettings: SpaceVolumeSettings = {
   showSpaceVolumeCapacity: true, spaceVolumeShowFree: false, spaceVolumeCapacityBar: true,
 }
 
+export interface SpaceHistoryResult {
+  type: 'spaceHistory'
+  requestId: number
+  root: string
+  path: string
+  fromMs: number
+  toMs: number
+  error: string | null
+  partial: boolean
+  coarse: boolean
+  resolutionMs: number
+  coverage: { startMs: number; endMs: number }[]
+  samples: { timeMs: number; freeBytes: number }[]
+  rows: { name: string; path: string; added: number; released: number; movedIn: number; movedOut: number; direct: boolean }[]
+}
+
+export const defaultGrowthSettings = {
+  enabled: true, archive: true, perVolumeMiB: 64, limitMiB: 500, days: 30, diskMiB: 1024,
+  bucketMinutes: 5, sampleMinutes: 1, writeMinutes: 480,
+}
+
 export type SettingsTab = 'general' | 'search' | 'index' | 'space' | 'service'
 
 interface IndexSettings {
@@ -135,6 +157,7 @@ interface IndexSettings {
 
 export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
   type: 'settingsStatus'
+  growth: typeof defaultGrowthSettings
   language: string
   effectiveLanguage: string
   searchDirectorySizes: boolean
@@ -153,12 +176,13 @@ export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
 export type SettingsRequest =
   | { type: 'getSettings' | 'restartSearchService' }
   | ({ type: 'applySettings'; enabled?: boolean; port?: number; language?: string; searchDirectorySizes: boolean; skipExitIndexSave: boolean }
-    & IndexSettings & SpaceVolumeSettings)
+    & IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus, 'growth'>)
 
 export type DesktopMessage =
   | SearchResult
   | IndexStatus
   | SpaceAnalysisResult
+  | SpaceHistoryResult
   | { type: 'spaceCapacities'; requestId: number; capacities: Record<string, SpaceVolumeCapacity> }
   | SettingsStatus
   | { type: 'directorySizes'; requestId: number; rows: Pick<SearchRow, 'key' | 'sizeText' | 'sizeBytesText' | 'sizeHint'>[] }
@@ -177,6 +201,7 @@ export type DesktopRequest =
     offset: number; includeFiles: boolean; includeDirectories: boolean } & AdvancedSearchCriteria)
   | { type: 'searchExtensions' | 'cancelSearchExtensions'; requestId: number }
   | { type: 'spaceAnalysis'; requestId: number; root: string; directoryId: string }
+  | { type: 'spaceHistory'; requestId: number; root: string; path: string; fromMs: number; toMs: number }
   | { type: 'spaceCapacities'; requestId: number }
   | { type: 'spacePath'; requestId: number; path: string; root: string; breadcrumbIds: string[]; volumeKey: string | null }
   | { type: 'spaceDetails'; requestId: number; detailId: number; directoryIds: string[]; manualDirectoryIds: string[]; branchIds: string[] }
@@ -184,7 +209,7 @@ export type DesktopRequest =
   | { type: 'spaceRestore'; requestId: number; volumeKey?: string; key?: string }
   | { type: 'spaceVisibility'; enabled: boolean }
   | { type: 'closeSpaceAnalysis'; requestId: number }
-  | { type: 'rescan' | 'cancel' | 'skipExitSave' }
+  | { type: 'getStatus' | 'rescan' | 'cancel' | 'skipExitSave' }
   | { type: 'setSkipExitIndexSave'; skipExitIndexSave: boolean }
   | { type: 'fileTypeIcons'; extensions: string[] }
   | { type: FileAction; key: string }

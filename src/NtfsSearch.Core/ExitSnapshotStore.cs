@@ -452,7 +452,7 @@ public static class ExitSnapshotStore
         }
     }
 
-    private static bool ChecksumMatches(Stream stream, long end, ReadOnlySpan<byte> expected, CancellationToken token)
+    internal static bool ChecksumMatches(Stream stream, long end, ReadOnlySpan<byte> expected, CancellationToken token)
     {
         Span<byte> actual = stackalloc byte[DigestBytes];
         SnapshotStore.CalculateChecksum(stream, end, actual, token);
@@ -499,7 +499,7 @@ public static class ExitSnapshotStore
     }
 
     // 每个读取任务维护独立偏移，所有任务共享同一个已打开的快照句柄。
-    private sealed class VolumeStream(SafeFileHandle file, long start, long length) : Stream
+    internal sealed class VolumeStream(SafeFileHandle file, long start, long length) : Stream
     {
         private long position;
 
