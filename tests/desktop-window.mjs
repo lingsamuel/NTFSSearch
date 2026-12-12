@@ -98,8 +98,7 @@ public static class DesktopUi {
   return stdout.trim() === 'True'
 }
 
-async function windowWithTitle(pid, title) {
-  const { stdout } = await powerShell(`
+const windowQuery = `
     $ErrorActionPreference = 'Stop'
     Add-Type @'
 using System;
@@ -110,8 +109,10 @@ public static class TitledWindow {
   [DllImport("user32")] static extern bool EnumWindows(WindowCallback callback, IntPtr arg);
   [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr hwnd, out int pid);
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int capacity);
-  public static long Find(int pid, string title) {
-    long result = 0;
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string text);
+  public static long[] Find(int pid, string title, bool properties) {
+    var result = new System.Collections.Generic.List<long>();
     EnumWindows((hwnd, arg) => {
       int owner;
       GetWindowThreadProcessId(hwnd, out owner);
@@ -119,16 +120,45 @@ public static class TitledWindow {
       var text = new StringBuilder(260);
       GetWindowText(hwnd, text, text.Capacity);
       if (!text.ToString().StartsWith(title, StringComparison.Ordinal)) return true;
-      result = hwnd.ToInt64();
-      return false;
+      if (properties && (!IsWindowVisible(hwnd) ||
+          FindWindowEx(hwnd, IntPtr.Zero, "SysTabControl32", null) == IntPtr.Zero)) return true;
+      result.Add(hwnd.ToInt64());
+      return true;
     }, IntPtr.Zero);
-    return result;
+    return result.ToArray();
   }
 }
 '@
-    [TitledWindow]::Find(${pid}, '${title}')
-  `)
+`
+
+async function windowWithTitle(pid, title) {
+  const { stdout } = await powerShell(`${windowQuery}
+    [TitledWindow]::Find(${pid}, '${title}', $false) | Select-Object -First 1`)
   return Number(stdout.trim())
+}
+
+// 只读取测试进程在独立桌面上的原生属性页，用窗口标题和常规页文字核对实际选区。
+async function checkProperties(expected) {
+  await click('属性')
+  const { stdout } = await powerShell(`${windowQuery}
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    Add-Type -AssemblyName UIAutomationClient
+    $deadline = [DateTime]::UtcNow.AddSeconds(6)
+    do {
+      $windows = [TitledWindow]::Find(${application.pid}, '', $true)
+      if ($windows.Length) { break }
+      Start-Sleep -Milliseconds 50
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($windows.Length -ne 1) { throw "Expected one properties window, got $($windows.Length)" }
+    $dialog = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$windows[0])
+    $labels = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+    @{ hwnd = $windows[0]; title = $dialog.Current.Name; content = @($labels | ForEach-Object { $_.Current.Name }) } | ConvertTo-Json -Compress
+  `)
+  const { hwnd, title, content } = JSON.parse(stdout)
+  assert.ok(await mainWindowAction(hwnd, 'close'))
+  await until(async () => !await mainWindowAction(hwnd, 'visible'), '关闭原生属性窗口')
+  console.log('系统属性窗口', title)
+  assert.match([title, ...content].join('\n'), expected)
 }
 
 async function until(fn, label, milliseconds = 15_000) {
@@ -413,14 +443,14 @@ async function verifySearchFileCommands() {
   await menu()
   assert.deepEqual(await actions(), [
     ['打开', 'Enter'], ['打开方式…', ''], ['打开所在目录', ''], ['复制完整路径', 'Ctrl+Shift+C'],
-    ['剪切', 'Ctrl+X'], ['复制', 'Ctrl+C'], ['重命名', 'F2'], ['删除', 'Delete'],
+    ['剪切', 'Ctrl+X'], ['复制', 'Ctrl+C'], ['重命名', 'F2'], ['删除', 'Delete'], ['属性', ''],
   ])
   await key('Escape')
   await evaluate(`${row}.nextElementSibling.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))`)
   await key('F2')
   assert.equal(await evaluate(`${editor} === null`), true, '多选时保留选区')
   await menu()
-  assert.deepEqual((await actions()).map(([name]) => name), ['打开', '打开所在目录', '复制完整路径', '剪切', '复制', '删除'])
+  assert.deepEqual((await actions()).map(([name]) => name), ['打开', '打开所在目录', '复制完整路径', '剪切', '复制', '删除', '属性'])
   await key('Escape')
 
   await select()
@@ -472,10 +502,14 @@ async function verifyFileMenu() {
   const folder = await mkdtemp(join(output, 'menu-'))
   const file = join(folder, '演示 文件.txt')
   const unknown = join(folder, '无关联.ntfs-search-unknown-type')
+  const sibling = join(folder, '第二个目录', '另一个.txt')
+  await mkdir(dirname(sibling))
+  await writeFile(sibling, '跨目录选区')
   await writeFile(file, '右键菜单')
   await writeFile(unknown, '未关联')
   const refresh = await showFileFixtures([{ name: '演示 文件.txt', path: file, extension: '.txt' },
-    { name: '目录', path: folder, isDirectory: true }, { name: '无关联', path: unknown }])
+    { name: '目录', path: folder, isDirectory: true }, { name: '无关联', path: unknown },
+    { name: '另一个.txt', path: sibling, extension: '.txt' }])
   await cdp('Emulation.setDeviceMetricsOverride', { width: 660, height: 420, deviceScaleFactor: 1, mobile: false })
   const menu = "document.querySelector('.item-menu[role=menu]')"
   const first = menu + ".querySelector(':scope > button')"
@@ -488,6 +522,8 @@ async function verifyFileMenu() {
   const key = name => evaluate(`document.activeElement.dispatchEvent(
     new KeyboardEvent('keydown', { key: '${name}', bubbles: true, cancelable: true }))`)
   const extras = () => evaluate(`[...${menu}.querySelectorAll('.explorer-commands button')].map(b => b.textContent.trim())`)
+  const lastFixed = () => evaluate(`${menu}.querySelector(':scope > button:last-of-type').textContent.trim()`)
+  const hidden = /^(属性|还原以前的版本|固定到|从.*取消固定|添加到收藏夹|共享|询问 Copilot|粘贴|创建快捷方式|Properties|Restore previous versions|Pin to |Unpin from |Add to Favorites|Share$|Ask Copilot|Paste|Create shortcut)/i
   async function checkCommandIcons() {
     await until(() => evaluate(`(() => {
       const data = iconRequests.filter(r => r.name === 'explorer_menu_icons').at(-1)?.data
@@ -525,6 +561,7 @@ async function verifyFileMenu() {
   await open(0)
   await until(() => evaluate('menuRequests.length === 2 && menuRequests.every(r => r.release)'), '收到两类菜单查询')
   const initial = await position()
+  assert.equal(await lastFixed(), '属性', '加载扩展前属性已位于常驻区末尾')
   assert.equal(await caption(), '打开')
   assert.deepEqual(await extras(), [])
   await key('ArrowDown')
@@ -535,6 +572,7 @@ async function verifyFileMenu() {
   assert.equal(await evaluate("document.activeElement.textContent.trim()"), '打开方式…')
   const labels = await extras()
   console.log('文件命令', labels)
+  assert.deepEqual(labels.filter(name => hidden.test(name)), [])
   assert.ok(!labels.some(label => /^(打开|复制|剪切|删除|Open|Copy|Cut|Delete)$/i.test(label)))
   const appName = await evaluate("menuRequests.find(r => r.name === 'default_app_name').data")
   assert.ok(appName, '测试机需要有 .txt 默认应用')
@@ -569,6 +607,7 @@ async function verifyFileMenu() {
   await until(async () => (await extras()).length, '获取目录命令')
   const directory = await extras()
   console.log('目录命令', directory)
+  assert.deepEqual(directory.filter(name => hidden.test(name)), [])
   await checkCommandIcons()
   await screenshot('menu-folder.png')
   await evaluate('menuRequests.slice(2, 4).forEach(r => r.release())')
@@ -590,24 +629,16 @@ async function verifyFileMenu() {
   await key('Escape')
   await evaluate("document.querySelector('tbody tr').click()")
 
-  const shortcut = labels.find(name => /^(Create shortcut|创建快捷方式)/i.test(name))
-  if (shortcut) {
-    await open(0)
-    await until(async () => (await extras()).includes(shortcut), '显示创建快捷方式')
-    await click(shortcut)
-    const created = await until(async () => (await readdir(folder)).find(name => name.endsWith('.lnk')), '创建快捷方式落盘')
-    const target = (await powerShell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8
-      (New-Object -ComObject WScript.Shell).CreateShortcut('${join(folder, created).replaceAll("'", "''")}').TargetPath`)).stdout.trim()
-    assert.equal(target.toLowerCase(), file.toLowerCase())
-    await open(0)
-    await until(async () => (await extras()).includes(shortcut), '等待替换前的命令')
-    await rename(file, file + '.previous')
-    await writeFile(file, '新文件')
-    await click(shortcut)
-    await until(() => evaluate("document.querySelector('.operation-feedback.error')?.textContent.includes('身份')"), '拒绝对替换后的目标执行命令')
-    assert.deepEqual((await readdir(folder)).filter(name => name.endsWith('.lnk')), [created])
-    await refresh()
-  }
+  await evaluate("document.querySelectorAll('tbody tr')[3].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))")
+  await open(0)
+  await checkProperties(/2\s*(个文件|files)/i)
+  await evaluate("document.querySelector('tbody tr').click()")
+  await open(0)
+  await rename(file, file + '.previous')
+  await writeFile(file, '新文件')
+  await click('属性')
+  await until(() => evaluate("document.querySelector('.operation-feedback.error')?.textContent.includes('身份')"), '拒绝查看替换后的目标')
+  await refresh()
 
   await verifySpaceFileMenu(appName)
   for (const [names, commands, icons] of [[false, true, true], [true, false, true], [true, true, false], [false, false, true]]) {
@@ -636,7 +667,9 @@ async function verifyFileMenu() {
     assert.deepEqual(await evaluate('iconRequests.map(r => r.name).sort()'),
       [names && icons && 'default_app_icon', commands && icons && 'explorer_menu_icons'].filter(Boolean))
     if (!icons) assert.equal(await evaluate(`${menu}.querySelectorAll('img').length`), 0)
-    await key('Escape')
+    assert.equal(await lastFixed(), '属性')
+    if (!names && !commands) await checkProperties(/演示 文件/)
+    else await key('Escape')
   }
 }
 
@@ -676,7 +709,8 @@ async function verifySpaceFileMenu(appName) {
     && ${popover}.querySelector('button').textContent.trim() === ${JSON.stringify('用 ' + appName + ' 打开')}`), '空间分析默认程序与扩展命令')
   assert.ok(await evaluate(`${popover}.textContent.includes('临时排除')`))
   await until(() => evaluate(`${popover}.querySelector('button img')?.naturalWidth > 0`), '空间分析默认程序图标')
-  await evaluate(`${popover}.hidePopover()`)
+  assert.equal(await evaluate(`${popover}.querySelector(':scope > button:last-of-type').textContent.trim()`), '属性')
+  await checkProperties(/演示 文件/)
   await click('返回搜索')
 }
 
@@ -697,7 +731,7 @@ async function verifySearchDelete() {
   const row = index => `document.querySelectorAll('tbody tr')[${index}]`
   const select = (index, ctrlKey = false) => evaluate(`${row(index)}.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: ${ctrlKey} }))`)
   const menu = index => evaluate(`${row(index)}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 120 }))`)
-  const deleteItem = "document.querySelector('.file-menu[role=menu] > button:last-of-type')"
+  const deleteItem = "[...document.querySelectorAll('.file-menu[role=menu] > button')].find(b => b.querySelector('kbd')?.textContent === 'Delete')"
   const key = async (modifiers = 0) => {
     const press = { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46, modifiers }
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...press })
@@ -1275,7 +1309,7 @@ async function verifySpaceInteraction() {
   const commonActions = ['打开', '打开所在目录', '复制完整路径']
   const firstIsFolder = await evaluate("Boolean(document.querySelector('tbody tr')?.querySelector('.entry-icon.folder'))")
   assert.deepEqual(await labels(menu), [
-    commonActions[0], ...(firstIsFolder ? [] : ['打开方式…']), ...commonActions.slice(1), '剪切', '复制', '重命名', '删除',
+    commonActions[0], ...(firstIsFolder ? [] : ['打开方式…']), ...commonActions.slice(1), '剪切', '复制', '重命名', '删除', '属性',
   ])
   await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
 
@@ -1304,7 +1338,7 @@ async function verifySpaceInteraction() {
   await go('C:\\演示\\目录009')
   await openMenu("document.querySelector('.space-tile:not(.others)')")
   await until(() => visible(tileMenu), '打开文件菜单')
-  assert.deepEqual(await labels(tileMenu), [...commonActions, '打开方式…', '临时排除'])
+  assert.deepEqual(await labels(tileMenu), [...commonActions, '打开方式…', '临时排除', '属性'])
   await click('临时排除')
   const exclusions = '[popovertarget=space-exclusions]'
   await until(() => visible(exclusions), '排除一个文件')
@@ -1312,7 +1346,7 @@ async function verifySpaceInteraction() {
   await go('C:\\演示\\目录001')
   await openMenu(folder)
   await until(() => visible(tileMenu), '打开目录菜单')
-  assert.deepEqual(await labels(tileMenu), [...commonActions, '临时排除'])
+  assert.deepEqual(await labels(tileMenu), [...commonActions, '临时排除', '属性'])
   const expanded = () => evaluate(`${folder}?.getAttribute('aria-expanded') === 'true'`)
   await evaluate(`${folder}.click(); const level = document.querySelector('.space-level');
     level.value = '3'; level.dispatchEvent(new Event('change'))`)
@@ -2010,7 +2044,7 @@ try {
       assert.equal(await folderShadow(), originalShadow)
       await evaluate(`${topFolder('目录009')}.dispatchEvent(new MouseEvent('contextmenu', { clientX: 150, clientY: 150, bubbles: true, cancelable: true }))`)
       await until(() => evaluate(`Boolean(${tileMenu})`), '目录右键操作')
-      assert.deepEqual(await menuLabels(), ['打开', '打开所在目录', '复制完整路径', '临时排除'])
+      assert.deepEqual(await menuLabels(), ['打开', '打开所在目录', '复制完整路径', '临时排除', '属性'])
       await excludeTile()
       await until(() => evaluate(`!${topFolder('目录009')} && Boolean(${excluded})`), '隐藏目录并重新排版')
       assert.equal(await evaluate("document.querySelector('.space-total strong').textContent"), '395.07 MB')
@@ -2030,7 +2064,7 @@ try {
       }))`)
       await openFileMenu()
       await until(() => evaluate(`Boolean(${tileMenu})`), '文件键盘菜单')
-      assert.deepEqual(await menuLabels(), ['打开', '打开所在目录', '复制完整路径', '打开方式…', '临时排除'])
+      assert.deepEqual(await menuLabels(), ['打开', '打开所在目录', '复制完整路径', '打开方式…', '临时排除', '属性'])
       await excludeTile()
       await until(() => evaluate("document.querySelectorAll('.space-tile').length === 99"), '文件排除')
       await evaluate(`${excluded}.click()`)

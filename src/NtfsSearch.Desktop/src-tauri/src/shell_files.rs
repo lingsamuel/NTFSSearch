@@ -23,13 +23,13 @@ use windows::{
             VOLUME_NAME_GUID,
         },
         System::{
-            Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+            Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER},
             Ole::{OleInitialize, OleUninitialize},
         },
         UI::Shell::{
-            Common::ITEMIDLIST, FileOperation, IFileOperation, ILFree,
-            SHCreateShellItemArrayFromIDLists, SHParseDisplayName, COPYENGINE_E_USER_CANCELLED,
-            FILEOPERATION_FLAGS,
+            Common::ITEMIDLIST, FileOperation, IFileOperation, ILFree, SHCreateDataObject,
+            SHCreateShellItemArrayFromIDLists, SHMultiFileProperties, SHObjectProperties,
+            SHParseDisplayName, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, SHOP_FILEPATH,
         },
     },
 };
@@ -72,6 +72,38 @@ impl Drop for ItemIdList {
     fn drop(&mut self) {
         unsafe { ILFree(Some(self.0)) };
     }
+}
+
+/// 拖放与合并属性均以桌面为父级，使用绝对 PIDL 表示跨目录选区。
+/// 拖放缺少 PIDL 时可先建空对象，再填入路径列表。
+pub(crate) fn shell_data_object(ids: Option<&[*const ITEMIDLIST]>) -> Result<IDataObject> {
+    let desktop = ITEMIDLIST::default();
+    let folder = ids.map(|_| ptr::from_ref(&desktop));
+    unsafe { SHCreateDataObject(folder, ids, None) }
+}
+
+/// 常驻属性独立于扩展菜单，在窗口 STA 核对整个选区后只打开一个系统窗口。
+#[tauri::command]
+pub(crate) async fn file_properties(
+    window: WebviewWindow,
+    keys: Vec<String>,
+) -> std::result::Result<(), String> {
+    if keys.is_empty() {
+        return Err(text("native.fileOperation.unavailable").into());
+    }
+    on_window_thread(window, keys, "native.properties.failed", |hwnd, paths| {
+        if let [path] = paths {
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            return unsafe {
+                SHObjectProperties(Some(hwnd), SHOP_FILEPATH, PCWSTR(wide.as_ptr()), None).ok()
+            };
+        }
+        let items = ItemIdList::from_paths(paths)?;
+        let ids: Vec<_> = items.iter().map(ItemIdList::as_ptr).collect();
+        let data = shell_data_object(Some(&ids))?;
+        unsafe { SHMultiFileProperties(&data, 0) }
+    })
+    .await
 }
 
 /// 与后端的路径标识约定一致，保留单独的 UTF-16 代理项和原路径写法。

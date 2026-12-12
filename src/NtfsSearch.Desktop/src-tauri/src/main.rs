@@ -323,6 +323,7 @@ fn main() {
             drag_files,
             delete_files,
             copy_files,
+            shell_files::file_properties,
             default_app::default_app_name,
             default_app::default_app_icon,
             explorer_menu::explorer_commands,

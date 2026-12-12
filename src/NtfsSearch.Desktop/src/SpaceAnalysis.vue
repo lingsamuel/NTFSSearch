@@ -56,7 +56,8 @@ const back = ref<HTMLButtonElement>()
 const tileMenu = ref<HTMLDivElement>()
 const exclusionPanel = ref<HTMLDivElement>()
 const menuItem = ref<SpaceEntry>()
-const { label, commands, iconColumn, appIcon, commandIcons, load, finish } = useFileMenu(message => emit('commandError', message))
+const { label, commands, iconColumn, appIcon, commandIcons, load, finish, showProperties } =
+  useFileMenu(message => emit('commandError', message))
 const address = ref('')
 const addressEdited = ref(false)
 const width = ref(0)
@@ -439,6 +440,7 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="!menuItem.directoryId" type="button" @click="chooseTileAction('openWith')">{{ t('file.openWith') }}</button>
         <button type="button" @click="chooseTileAction('exclude')">{{ t('space.exclude') }}</button>
+        <button type="button" @click="showProperties(); tileMenu?.hidePopover()">{{ t('file.properties') }}</button>
         <div v-if="commands.length" class="explorer-commands" role="group">
           <button v-for="[id, name] in commands" :key="id" type="button" :title="name"
             @click="finish(id); tileMenu?.hidePopover()">

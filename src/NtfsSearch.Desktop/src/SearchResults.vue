@@ -36,7 +36,8 @@ const visibleColumns = computed(() => columns.filter(({ field }) =>
 const scroller = ref<HTMLElement>()
 const grid = ref<HTMLTableElement>()
 const menuElement = ref<HTMLDivElement>()
-const { label, commands, iconColumn, appIcon, commandIcons, load, finish } = useFileMenu(message => emit('commandError', message))
+const { label, commands, iconColumn, appIcon, commandIcons, load, finish, showProperties } =
+  useFileMenu(message => emit('commandError', message))
 const menu = shallowRef<{ key: string; left: number; top: number }>()
 const columnWidths = shallowRef<number[]>()
 const columnDrag = shallowRef<{ index: number; pointer: number; startX: number; widths: number[] }>()
@@ -604,6 +605,7 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
         {{ t('file.delete') }}
         <kbd>Delete</kbd>
       </button>
+      <button type="button" role="menuitem" @click="showProperties(); finishMenuAction()">{{ t('file.properties') }}</button>
       <div v-if="commands.length" class="explorer-commands" role="group">
         <button v-for="[id, name] in commands" :key="id" type="button" role="menuitem" :title="name"
           @click="finishMenuAction(id)">

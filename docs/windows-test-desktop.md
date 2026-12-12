@@ -4,7 +4,7 @@
 
 ## 适用的测试
 
-- `--file-menu` 在测试目录创建文件，验证异步加载、图标解码与对齐、一级命令、菜单定位、设置持久化和同路径替换。使用已关联默认程序且有标准应用图标的 `.txt` 文件。系统提供「创建快捷方式」时，在测试目录实际创建并核对快捷方式。第三方命令只检查显示内容。
+- `--file-menu` 在测试目录创建文件，验证异步加载、图标解码与对齐、一级命令筛选、菜单定位、设置持久化和同路径替换。使用已关联默认程序且有标准应用图标的 `.txt` 文件。在隔离桌面检查并关闭单项和跨目录多选的 Windows 属性窗口，不修改文件属性。第三方命令只检查显示内容。
 - `tests/desktop-window.mjs` 通过 WebView2 CDP 向测试窗口发送键鼠事件。已在这个桌面验证 `--desktop-interaction`、`--space-interaction` 和 `--search-delete`。需要确认系统对话框时，在同一测试桌面里查找测试进程拥有的窗口，再向对应的窗口句柄发消息。
 - `--native-file-drag` 会移动系统鼠标并与 Edge 交互。使用独立 Windows 虚拟机或专用测试会话的输入桌面运行该用例。
 - 同一窗口站的多个桌面共用剪贴板。真实剪切、复制和粘贴用例使用独立窗口站、专用 Windows 登录会话或虚拟机。 [Windows 窗口站](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations)

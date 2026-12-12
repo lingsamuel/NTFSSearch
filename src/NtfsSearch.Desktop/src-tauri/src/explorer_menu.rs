@@ -263,7 +263,7 @@ pub(crate) fn invoke_command(context: &IContextMenu, hwnd: HWND, verb: PCSTR) ->
 fn direct_commands(menu: HMENU, context: &IContextMenu) -> Commands {
     (0..unsafe { GetMenuItemCount(Some(menu)) })
         .filter_map(|index| read_command(menu, index as u32))
-        .filter(|(offset, _)| !built_in(context, *offset))
+        .filter(|(offset, _)| !hidden_command(context, *offset))
         .collect()
 }
 
@@ -315,7 +315,7 @@ fn read_command(menu: HMENU, index: u32) -> Option<(u32, String)> {
     (!label.is_empty()).then(|| (item.wID - FIRST_ID, label.to_owned()))
 }
 
-fn built_in(context: &IContextMenu, offset: u32) -> bool {
+fn hidden_command(context: &IContextMenu, offset: u32) -> bool {
     let mut buffer = [0u16; 256];
     // 扩展可以只支持编号调用。缺少规范动词时仍保留可直接执行的命令。
     if unsafe {
@@ -335,18 +335,38 @@ fn built_in(context: &IContextMenu, offset: u32) -> bool {
         .iter()
         .position(|&unit| unit == 0)
         .unwrap_or(buffer.len());
-    let verb = String::from_utf16_lossy(&buffer[..length]).to_ascii_lowercase();
+    hidden_verb(&String::from_utf16_lossy(&buffer[..length]))
+}
+
+// 只过滤常驻操作及明确不展示的系统命令，不依赖本地化标题或命令在菜单中的位置。
+fn hidden_verb(verb: &str) -> bool {
+    let verb = verb.to_ascii_lowercase();
     matches!(
-        verb.as_str(),
+        verb.strip_prefix("windows.").unwrap_or(&verb),
         "open"
             | "openas"
             | "openwith"
             | "cut"
             | "copy"
             | "copyaspath"
-            | "windows.copyaspath"
             | "rename"
             | "delete"
+            | "properties"
+            | "previousversions"
+            | "pintohome"
+            | "unpinfromhome"
+            | "pintohomefile"
+            | "unpinfromhomefile"
+            | "pintostartscreen"
+            | "unpinfromstartscreen"
+            | "paste"
+            | "pastelink"
+            | "link"
+            | "modernshare"
+            | "modernshareflyout"
+            | "share"
+            // “询问 Copilot”在经典菜单中以 GUID 作为规范命令名。
+            | "{db6bacb1-fc31-4b28-9c53-7240a4f98404}"
     )
 }
 
@@ -359,6 +379,39 @@ mod tests {
             AppendMenuW, MF_DISABLED, MF_POPUP, MF_SEPARATOR, MF_STRING,
         },
     };
+
+    #[test]
+    fn filters_system_actions_without_hiding_unrelated_extensions() {
+        for name in [
+            "properties",
+            "PreviousVersions",
+            "PinToStartScreen",
+            "UnpinFromStartScreen",
+            "pintohome",
+            "UnpinFromHome",
+            "Windows.PinToHomeFile",
+            "unpinfromhomefile",
+            "paste",
+            "Windows.PasteLink",
+            "link",
+            "Windows.ModernShare",
+            "Windows.CopyAsPath",
+            "{DB6BACB1-FC31-4B28-9C53-7240A4F98404}",
+        ] {
+            assert!(hidden_verb(name), "{name}");
+        }
+        for name in [
+            "",
+            "git_shell",
+            "VSCode",
+            "edit",
+            "ShareWithApp",
+            "CreateLinkInApp",
+            "{DB6BACB1-FC31-4B28-9C53-7240A4F98405}",
+        ] {
+            assert!(!hidden_verb(name), "{name}");
+        }
+    }
 
     #[test]
     fn only_enabled_top_level_commands_keep_their_original_offsets() -> WinResult<()> {

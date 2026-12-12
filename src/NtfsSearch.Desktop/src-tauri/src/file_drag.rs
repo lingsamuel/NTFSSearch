@@ -1,6 +1,6 @@
 use crate::{
     localization::{error as localized_error, text},
-    shell_files::{delete_items, verified_paths, ItemIdList, OleApartment},
+    shell_files::{delete_items, shell_data_object, verified_paths, ItemIdList, OleApartment},
 };
 use std::{cell::Cell, mem::size_of, os::windows::ffi::OsStrExt, path::PathBuf, ptr, slice};
 use tauri::{async_runtime::channel, WebviewWindow};
@@ -19,8 +19,8 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             Shell::{
-                Common::ITEMIDLIST, SHCreateDataObject, SHDoDragDrop, CFSTR_PERFORMEDDROPEFFECT,
-                DROPFILES, FOFX_RECYCLEONDELETE, FOF_NO_CONNECTED_ELEMENTS,
+                Common::ITEMIDLIST, SHDoDragDrop, CFSTR_PERFORMEDDROPEFFECT, DROPFILES,
+                FOFX_RECYCLEONDELETE, FOF_NO_CONNECTED_ELEMENTS,
             },
             WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
         },
@@ -107,9 +107,7 @@ fn file_data_object(
     paths: &[PathBuf],
     ids: Option<&[*const ITEMIDLIST]>,
 ) -> windows::core::Result<IDataObject> {
-    let desktop = ITEMIDLIST::default();
-    let folder = ids.map(|_| ptr::from_ref(&desktop));
-    let data = unsafe { SHCreateDataObject::<_, IDataObject>(folder, ids, None)? };
+    let data = shell_data_object(ids)?;
     let header = DROPFILES {
         pFiles: size_of::<DROPFILES>() as u32,
         fWide: BOOL(1),
@@ -260,7 +258,7 @@ mod tests {
     #[test]
     fn source_cleanup_requires_both_move_confirmations() {
         let _ole = OleApartment::enter().unwrap();
-        let data = unsafe { SHCreateDataObject::<_, IDataObject>(None, None, None) }.unwrap();
+        let data = shell_data_object(None).unwrap();
         let format = performed_effect_format().unwrap();
         assert!(!needs_source_cleanup(&data, format, DROPEFFECT_MOVE));
         set_global_data(&data, format, &DROPEFFECT_NONE.0.to_le_bytes()).unwrap();

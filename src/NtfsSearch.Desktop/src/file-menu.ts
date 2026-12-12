@@ -13,16 +13,23 @@ export function useFileMenu(reportError: (message: string) => void) {
   const appIcon = ref<string | null>(null)
   const commandIcons = shallowRef<Record<number, string>>({})
   let current = 0
+  let selection: string[] = []
   let requestedCommands = false
 
   function label(action: typeof fileMenuActions[number]) {
     return action.type === 'open' && app.value ? t('file.openIn', { app: app.value }) : t(action.label)
   }
 
+  // 常驻命令只依赖右击时的选区，扩展关闭或仍在加载时也能直接使用。
+  function showProperties() {
+    void invoke('file_properties', { keys: selection }).catch(error => reportError(String(error)))
+  }
+
   function finish(command?: number) {
     if (!current) return
     const id = current
     current = 0
+    selection = []
     app.value = ''
     commands.value = []
     iconColumn.value = false
@@ -38,6 +45,7 @@ export function useFileMenu(reportError: (message: string) => void) {
   // 在原有菜单定位后发起两项独立查询。较慢的回复不能改动下一次右击的菜单。
   function load(element: HTMLElement, settings: SettingsStatus | undefined, file: string | undefined, keys: string[]) {
     const id = current = ++nextMenu
+    selection = keys
     // 预留固定列，图标晚到或某一项没有图标都不改变文字起点。
     iconColumn.value = Boolean(settings?.showMenuIcons
       && ((file && settings.showDefaultApp) || (settings.showExplorerCommands && keys.length)))
@@ -73,7 +81,7 @@ export function useFileMenu(reportError: (message: string) => void) {
   }
 
   onBeforeUnmount(() => finish())
-  return { label, commands, iconColumn, appIcon, commandIcons, load, finish }
+  return { label, commands, iconColumn, appIcon, commandIcons, load, finish, showProperties }
 }
 
 /** 上下键按可见顺序循环，焦点移动到不可见命令时由滚动区自动跟随。 */
