@@ -11,12 +11,14 @@
 ./scripts/build-windows.ps1 -PackageAll
 ```
 
-- 默认在 `artifacts/windows` 生成可运行的便携版。使用 `-SelfContained` 随包提供运行时，使用 `-WithoutHttp` 去掉 HTTP 服务、实时 CLI 和 ASP.NET Core 依赖。
+- 默认在 `artifacts/windows` 生成可运行的便携版。使用 `-SelfContained` 随包提供运行时，使用 `-WithoutHttp` 去掉 HTTP 服务、实时 CLI、MCP 及对应的 SDK 和 ASP.NET Core 依赖。
 - `-PackageAll` 生成四种组合的 ZIP，默认输出到 `artifacts/windows/packages`。可用 `-OutputDirectory` 指定交付目录。
 - 便携版以顶层的 `NtfsSearch.App.exe` 启动。构建与升级要求见 [仓库协作约定](../AGENTS.md)。
 - 分支推送后构建 Nightly，在 Actions 产物有效期内保留最近四次。推送 tag 后重建对应提交并发布到 GitHub Releases。[Windows 打包工作流](../.github/workflows/windows-packages.yml)
 
 ## 测试与诊断
+
+本机搜索服务在同一端口提供 HTTP API 和 [MCP 工具](superpowers/specs/2026-12-12-local-search-mcp-design.md)。在 Windows 运行 `python tests/local-search-api.py artifacts/windows/NtfsSearch.Backend.exe -- artifacts/windows/NtfsSearch.Cli.exe`，用隔离的演示索引核对协议、筛选结果和共享并发限制。脚本名后增加 `--settings` 验证端口和元数据设置，测试无服务版时使用 `--without-http`。
 
 核心测试可在 Windows 或 Linux 使用 `dotnet test tests/NtfsSearch.Tests -c Release --filter '<相关测试筛选条件>'` 运行。桌面用例通过 `tests/desktop-window.mjs` 直接启动便携版 EXE。隔离方式与命令见 [Windows 测试桌面](windows-test-desktop.md)。
 

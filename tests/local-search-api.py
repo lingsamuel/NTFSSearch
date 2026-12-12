@@ -35,6 +35,78 @@ def request(port, path, body=None):
         return json.load(response)
 
 
+def mcp(port, method, params, *, origin=None):
+    """用独立的 HTTP 客户端验证工具协议，兼容 JSON 和单次请求的 SSE 响应。"""
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "MCP-Protocol-Version": "2025-11-25"}
+    if origin is not None:
+        headers["Origin"] = origin
+    message = dict(jsonrpc="2.0", method=method, params=params)
+    if not method.startswith("notifications/"):
+        message["id"] = 1
+    url = f"http://127.0.0.1:{port}/mcp"
+    with http.open(urllib.request.Request(url, json.dumps(message).encode(), headers), timeout=5) as response:
+        if "id" not in message:
+            assert response.status == 202, response.status
+            return
+        if response.headers.get_content_type() == "text/event-stream":
+            reply = next(json.loads(line[5:]) for line in response if line.startswith(b"data:") and line[5:].strip())
+        else:
+            reply = json.load(response)
+        assert reply["jsonrpc"] == "2.0" and reply["id"] == 1 and "result" in reply, reply
+        return reply["result"]
+
+
+def call_tool(port, name="search_files", *, error=None, **arguments):
+    result = mcp(port, "tools/call", dict(name=name, arguments=arguments))
+    if error is not None:
+        assert result["isError"] and error in result["content"][0]["text"], result
+        return
+    assert not result.get("isError") and "structuredContent" in result, result
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"], result
+    return result["structuredContent"]
+
+
+def check_mcp(port, status, filters):
+    hello = mcp(port, "initialize", dict(protocolVersion="2025-11-25", capabilities={},
+                clientInfo=dict(name="local-search-test", version="1.0")))
+    assert hello["protocolVersion"] == "2025-11-25" and "tools" in hello["capabilities"], hello
+    mcp(port, "notifications/initialized", {})
+    tools = mcp(port, "tools/list", {}, origin=f"http://127.0.0.1:{port}")["tools"]
+    assert {tool["name"] for tool in tools} == {"search_files", "get_index_status"}, tools
+    for tool in tools:
+        assert tool["annotations"]["readOnlyHint"] and tool["outputSchema"]["type"] == "object", tool
+    try:
+        mcp(port, "tools/list", {}, origin="https://untrusted.example")
+    except urllib.error.HTTPError as error:
+        assert error.code == 403, error
+        error.close()
+    else:
+        raise AssertionError("MCP 接受了跨来源请求")
+    assert call_tool(port, "get_index_status") == status
+    assert call_tool(port, limit=0) == dict(total=1000, volumesReady=2, offset=0, limit=0, rows=[])
+    assert call_tool(port, text="目录009", matchPath=False)["total"] == 0
+    first = call_tool(port)
+    assert first["total"] == 1000 and first["limit"] == len(first["rows"]) == 20
+    assert call_tool(port, kind="directory")["total"] == 5
+    assert call_tool(port, kind="file", extensions=[""])["total"] == 0
+
+    # 先取得完整排序再按后缀选出期望页，能发现先分页后过滤造成的漏报。
+    order = dict(sort="size", descending=True)
+    rows = request(port, "search", dict(limit=1000, **order))["rows"]
+    matches = [row for row in rows if row["fullPath"].endswith((".json", ".png"))]
+    page = call_tool(port, extensions=[".jSoN", "png"], offset=7, limit=5, **order)
+    assert page["total"] == len(matches) and page["offset"] == 7 and page["limit"] == 5, page
+    keys = ("fullPath", "isDirectory", "sizeBytes", "modifiedUtc", "createdUtc")
+    assert page["rows"] == [{k: row[k] for k in keys} for row in matches[7:12]], page
+    assert call_tool(port, kind="all", extensions=["json", "png"], limit=0)["total"] == len(matches) + 5
+    filtered = call_tool(port, extensions=["JSON"], **filters)
+    assert filtered["total"] == 1 and filtered["rows"][0]["sizeBytes"] == 3072, filtered
+    for field, value in (("limit", 1001), ("offset", -1), ("kind", "invalid"), ("sort", "invalid"),
+                         ("modifiedFrom", "2026-01-01T00:00:00")):
+        call_tool(port, error=field, **{field: value})
+
+
 def send(process, message):
     process.stdin.write(json.dumps(message) + "\n")
     process.stdin.flush()
@@ -106,6 +178,7 @@ def check_live_api(process, receive, port, run_cli, connections):
                            "--modified-from", filters["modifiedFrom"], "--modified-before", filters["modifiedBefore"],
                            "--created-from", filters["createdFrom"], "--created-before", filters["createdBefore"])
     assert json.loads(filtered_cli.stdout) == result
+    check_mcp(port, status, filters)
     directories = request(port, "search", dict(text="深层", matchPath=False))
     assert directories["total"] == 5
     for row in directories["rows"]:
@@ -133,6 +206,9 @@ def check_live_api(process, receive, port, run_cli, connections):
     else:
         raise AssertionError("四个查询进行时仍接受了新的查询")
     assert request(port, "status")["volumesReady"] == 2
+    call_tool(port, error="正忙")
+    assert call_tool(port, "get_index_status") == status
+    assert len(mcp(port, "tools/list", {})["tools"]) == 2
     active[0].close()
     deadline = time.monotonic() + 3
     while True:
@@ -143,6 +219,7 @@ def check_live_api(process, receive, port, run_cli, connections):
             assert error.code == 503 and time.monotonic() < deadline, "断开的请求未释放查询名额"
             error.close()
             time.sleep(0.01)
+    assert call_tool(port, limit=0)["total"] == 1000
     # 剩余连接保持打开，直到桌面退出并完成快照保存。
 
 
@@ -263,6 +340,7 @@ def check_settings(backend, cli, sandbox):
 
             assert_status(apply(process, receive, second_port), second_port, True, True)
             assert_unavailable(first_port)
+            assert call_tool(second_port, "get_index_status")["indexed"] == 1000
             assert json.loads(run_cli("status").stdout)["indexed"] == 1000
             with ExitStack() as connections:
                 hold_search_request(connections, second_port)
@@ -375,6 +453,8 @@ def check_index_settings(backend, cli, sandbox):
         check_preferences(service_status(receive), INDEX_DEFAULTS, False)
         ready(receive, size=True, modified=True)
         reject(dict(createdFrom=time_filter), "索引创建时间")
+        call_tool(port, createdFrom=time_filter, error="索引创建时间")
+        assert call_tool(port, limit=1)["rows"][0]["createdUtc"] is None
         row = request(port, "search", dict(text=text, limit=1))["rows"][0]
         assert row["sizeBytes"] is not None and row["modifiedUtc"] and row["createdUtc"] is None, row
 
@@ -486,7 +566,7 @@ def main(backend, cli):
             listener.listen()
             env["NTFS_SEARCH_PORT"] = str(listener.getsockname()[1])
             desktop(backend, env, check_port_collision)
-    print("本机 HTTP、实时 CLI、共享索引、筛选边界、正常退出和端口占用验证通过。")
+    print("本机 HTTP、MCP、实时 CLI、共享索引、筛选边界、正常退出和端口占用验证通过。")
 
 
 if __name__ == "__main__":

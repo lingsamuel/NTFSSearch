@@ -3,6 +3,9 @@ using NtfsSearch.Core;
 
 namespace NtfsSearch.App;
 
+internal sealed record ApiVolumeStatus(string Root, string Message, bool HasError, bool IsReady);
+internal sealed record ApiIndexStatus(long Indexed, int VolumesReady, ApiVolumeStatus[] Volumes);
+
 internal sealed class SearchHost
 {
     private readonly SearchCatalog catalog = new();
@@ -56,7 +59,7 @@ internal sealed class SearchHost
         ?? demo?.Statuses.Select(status => status.Root) ?? [];
 
     /// <summary>读取已发布卷的覆盖范围及当前采集状态，供本机查询客户端使用。</summary>
-    internal object ReadApiStatus()
+    internal ApiIndexStatus ReadApiStatus()
     {
         var volumes = windowsBackend?.CaptureSearchStatus();
         if (volumes is null)
@@ -66,15 +69,10 @@ internal sealed class SearchHost
             volumes = (demo?.Statuses ?? []).Select(status => (status,
                 counts.TryGetValue(status.Root, out long count) ? (long?)count : null)).ToArray();
         }
-        return new
-        {
-            Indexed = volumes.Sum(volume => volume.Indexed.GetValueOrDefault()),
-            VolumesReady = volumes.Count(volume => volume.Indexed.HasValue),
-            Volumes = volumes.Select(volume => new
-            {
-                volume.Status.Root, volume.Status.Message, volume.Status.HasError, IsReady = volume.Indexed.HasValue
-            }).ToArray()
-        };
+        return new(volumes.Sum(volume => volume.Indexed.GetValueOrDefault()),
+            volumes.Count(volume => volume.Indexed.HasValue),
+            volumes.Select(volume => new ApiVolumeStatus(volume.Status.Root, volume.Status.Message,
+                volume.Status.HasError, volume.Indexed.HasValue)).ToArray());
     }
 
     internal void ObserveAnalysisVolume(SpaceActivityObservation? observation)
