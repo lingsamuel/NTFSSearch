@@ -88,6 +88,7 @@ export interface SpaceAnalysisResult {
   roots: string[]
   root: string | null
   volumeKey: string | null
+  volumeName: string | null
   error: string | null
   doubleClickMilliseconds: number
   doubleClickWidth: number
@@ -160,6 +161,8 @@ export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
   growth: typeof defaultGrowthSettings
   language: string
   effectiveLanguage: string
+  showDefaultApp: boolean
+  showExplorerCommands: boolean
   searchDirectorySizes: boolean
   skipExitIndexSave: boolean
   indexRestartRequired: boolean
@@ -176,7 +179,7 @@ export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
 export type SettingsRequest =
   | { type: 'getSettings' | 'restartSearchService' }
   | ({ type: 'applySettings'; enabled?: boolean; port?: number; language?: string; searchDirectorySizes: boolean; skipExitIndexSave: boolean }
-    & IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus, 'growth'>)
+    & IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus, 'growth' | 'showDefaultApp' | 'showExplorerCommands'>)
 
 export type DesktopMessage =
   | SearchResult

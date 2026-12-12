@@ -470,6 +470,26 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 }
 .file-menu button:hover, .file-menu button:focus-visible { background: var(--accent-quiet); }
 .file-menu kbd { color: var(--muted); font: inherit; font-size: 11px; }
+.item-menu { grid-template-columns: minmax(0, 1fr); }
+.item-menu.extended { width: min(296px, calc(100vw - 8px)); }
+.item-menu button { min-width: 0; gap: 8px; white-space: nowrap; }
+.item-menu button span { overflow: hidden; text-overflow: ellipsis; }
+.explorer-commands {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  overflow-y: auto;
+  max-height: var(--extra-height);
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+.item-menu.extend-up:has(.explorer-commands) { transform: translateY(calc(var(--initial-height) - 100%)); }
+.extend-up .explorer-commands {
+  order: -1;
+  border-top: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 4px;
+}
 
 .operation-feedback {
   position: fixed;

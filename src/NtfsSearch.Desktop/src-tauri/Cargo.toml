@@ -1,6 +1,6 @@
 [package]
 name = "ntfs-search"
-version = "0.27.0"
+version = "0.28.0"
 description = "NTFS 文件搜索"
 edition = "2021"
 
@@ -16,12 +16,14 @@ tauri-plugin-single-instance = "2.5.5"
 windows = { version = "0.62.2", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

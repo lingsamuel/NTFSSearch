@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const [executable, artifacts, mode = '--desktop-test'] = process.argv.slice(2)
-if (!executable || !artifacts) throw new Error('用法：node tests/desktop-window.mjs <exe> <报告目录> [--desktop-benchmark | --cached-fixture | --tray | --search-results | --desktop-interaction | --native-file-drag | --search-delete | --search-file-commands | --search-service-settings | --without-http | --index-memory-settings | --exit-save-skip | --space-flash | --space-interaction | --space-capacity-settings | --space-history | --advanced-search | --localization]')
+if (!executable || !artifacts) throw new Error('用法：node tests/desktop-window.mjs <exe> <报告目录> [--desktop-benchmark | --cached-fixture | --tray | --search-results | --desktop-interaction | --native-file-drag | --search-delete | --search-file-commands | --file-menu | --search-service-settings | --without-http | --index-memory-settings | --exit-save-skip | --space-flash | --space-interaction | --space-capacity-settings | --space-history | --advanced-search | --localization]')
 
 const output = resolve(artifacts)
 await mkdir(output, { recursive: true })
@@ -19,6 +19,7 @@ const desktopInteractionTest = mode === '--desktop-interaction'
 const nativeFileDragTest = mode === '--native-file-drag'
 const searchDeleteTest = mode === '--search-delete'
 const fileCommandsTest = mode === '--search-file-commands'
+const fileMenuTest = mode === '--file-menu'
 const searchServiceSettingsTest = mode === '--search-service-settings'
 const withoutHttpTest = mode === '--without-http'
 const indexMemorySettingsTest = mode === '--index-memory-settings'
@@ -37,6 +38,9 @@ const previousSnapshot = Buffer.from('isolated exit-save fixture')
 if (mode !== '--cached-fixture') {
   await mkdir(testData, { recursive: true })
   await writeFile(settingsPath, JSON.stringify({ SkipExitIndexSave: !trayTest && !exitSaveSkipTest,
+    // 原有菜单回归验证关闭新增选项后的行为，动态加载与各开关组合由独立用例覆盖。
+    ...(fileCommandsTest || spaceInteractionTest || mode === '--desktop-test'
+      ? { ShowDefaultApp: false, ShowExplorerCommands: false } : {}),
     ...(trayTest || advancedSearchTest ? { IndexCreationTime: true } : {}), ...(localizationTest ? {} : { Language: 'zh-CN' }) }))
   await writeFile(snapshotPath, previousSnapshot)
 }
@@ -52,7 +56,7 @@ if (trayTest || searchServiceSettingsTest) {
 }
 await new Promise(resolve => portProbe.close(resolve))
 const applicationArgs = mode === '--cached-fixture' ? []
-  : [trayTest || searchResultsTest || desktopInteractionTest || nativeFileDragTest || searchDeleteTest || fileCommandsTest || searchServiceSettingsTest || withoutHttpTest || indexMemorySettingsTest || exitSaveSkipTest || spaceFlashTest || spaceInteractionTest || spaceCapacitySettingsTest || spaceHistoryTest || advancedSearchTest || localizationTest ? '--desktop-test' : mode]
+  : [trayTest || searchResultsTest || desktopInteractionTest || nativeFileDragTest || searchDeleteTest || fileCommandsTest || fileMenuTest || searchServiceSettingsTest || withoutHttpTest || indexMemorySettingsTest || exitSaveSkipTest || spaceFlashTest || spaceInteractionTest || spaceCapacitySettingsTest || spaceHistoryTest || advancedSearchTest || localizationTest ? '--desktop-test' : mode]
 const applicationEnv = {
   ...process.env,
   ...(apiPort ? { NTFS_SEARCH_PORT: String(apiPort) } : {}),
@@ -464,6 +468,183 @@ async function verifySearchFileCommands() {
   await assert.rejects(access(file), { code: 'ENOENT' })
 }
 
+async function verifyFileMenu() {
+  const folder = await mkdtemp(join(output, 'menu-'))
+  const file = join(folder, '演示 文件.txt')
+  const unknown = join(folder, '无关联.ntfs-search-unknown-type')
+  await writeFile(file, '右键菜单')
+  await writeFile(unknown, '未关联')
+  const refresh = await showFileFixtures([{ name: '演示 文件.txt', path: file, extension: '.txt' },
+    { name: '目录', path: folder, isDirectory: true }, { name: '无关联', path: unknown }])
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 660, height: 420, deviceScaleFactor: 1, mobile: false })
+  const menu = "document.querySelector('.item-menu[role=menu]')"
+  const first = menu + ".querySelector(':scope > button')"
+  const caption = () => evaluate(`${first}.firstChild.textContent.trim()`)
+  const position = () => evaluate(`[...${menu}.querySelectorAll(':scope > button')].map(button => {
+    const { x, y, height } = button.getBoundingClientRect(); return [x, y, height]
+  })`)
+  const open = (index, y = 400) => evaluate(`document.querySelectorAll('tbody tr')[${index}].dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 650, clientY: ${y} }))`)
+  const key = name => evaluate(`document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', { key: '${name}', bubbles: true, cancelable: true }))`)
+  const extras = () => evaluate(`[...${menu}.querySelectorAll('.explorer-commands button')].map(b => b.textContent.trim())`)
+  // 延迟真实响应。查询次数与菜单显示分别核对，确保关闭时根本不访问 Shell。
+  await evaluate(`(() => {
+    const send = window.fetch.bind(window)
+    window.menuRequests = []
+    window.holdMenu = true
+    window.fetch = async (...args) => {
+      const name = String(args[0]).split('/').at(-1)
+      if (!['default_app_name', 'explorer_commands'].includes(name)) return send(...args)
+      const record = { name }
+      window.menuRequests.push(record)
+      const result = await send(...args)
+      record.status = result.headers.get('Tauri-Response')
+      record.data = await result.clone().json()
+      if (window.holdMenu) await new Promise(release => { record.release = release })
+      return result
+    }
+  })()`)
+  await open(0)
+  await until(() => evaluate('menuRequests.length === 2 && menuRequests.every(r => r.release)'), '收到两类菜单查询')
+  const initial = await position()
+  assert.equal(await caption(), '打开')
+  assert.deepEqual(await extras(), [])
+  await key('ArrowDown')
+  await evaluate("menuRequests.find(r => r.name === 'explorer_commands').release()")
+  await until(async () => (await extras()).length, '应用真实资源管理器命令')
+  assert.equal(await caption(), '打开')
+  assert.deepEqual(await position(), initial, '向上扩展时固定原有按钮')
+  assert.equal(await evaluate("document.activeElement.textContent.trim()"), '打开方式…')
+  const labels = await extras()
+  console.log('文件命令', labels)
+  assert.ok(!labels.some(label => /^(打开|复制|剪切|删除|Open|Copy|Cut|Delete)$/i.test(label)))
+  const appName = await evaluate("menuRequests.find(r => r.name === 'default_app_name').data")
+  assert.ok(appName, '测试机需要有 .txt 默认应用')
+  await evaluate("menuRequests.find(r => r.name === 'default_app_name').release()")
+  await until(async () => await caption() === '用 ' + appName + ' 打开', '更新默认程序名')
+  assert.deepEqual(await position(), initial, '更新名称不移动菜单')
+  assert.ok(await evaluate(`(() => {
+    const rect = ${menu}.getBoundingClientRect()
+    return rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth
+  })()`), '小窗口右下角菜单保持在视口内')
+  await key('ArrowUp')
+  await key('ArrowUp')
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), labels.at(-1))
+  await screenshot('menu.png')
+  await key('Escape')
+
+  await open(0)
+  await until(() => evaluate('menuRequests.length === 4 && menuRequests.every(r => r.release)'), '暂存上一个文件的响应')
+  await key('Escape')
+  await evaluate('window.holdMenu = false')
+  await open(1, 10)
+  await until(() => evaluate("menuRequests.at(-1).status"), '收到目录命令响应')
+  assert.equal(await evaluate("menuRequests.at(-1).status"), 'ok', '上次菜单关闭后 Shell 仍能接收新请求')
+  await until(async () => (await extras()).length, '获取目录命令')
+  const directory = await extras()
+  console.log('目录命令', directory)
+  await evaluate('menuRequests.slice(2, 4).forEach(r => r.release())')
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+  assert.equal(await caption(), '打开')
+  assert.deepEqual(await extras(), directory, '晚到的文件命令不能覆盖目录')
+  await key('Escape')
+
+  await open(2)
+  await until(() => evaluate("menuRequests.filter(r => r.name === 'default_app_name').at(-1).data === null"), '无关联时不显示系统选择器名称')
+  assert.equal(await caption(), '打开')
+  await key('Escape')
+
+  await evaluate("document.querySelector('tbody tr').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))")
+  await open(0)
+  await until(async () => (await extras()).length, '同目录多选查询整个选区')
+  assert.equal(await caption(), '打开')
+  await key('Escape')
+  await evaluate("document.querySelector('tbody tr').click()")
+
+  const shortcut = labels.find(name => /^(Create shortcut|创建快捷方式)/i.test(name))
+  if (shortcut) {
+    await open(0)
+    await until(async () => (await extras()).includes(shortcut), '显示创建快捷方式')
+    await click(shortcut)
+    const created = await until(async () => (await readdir(folder)).find(name => name.endsWith('.lnk')), '创建快捷方式落盘')
+    const target = (await powerShell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8
+      (New-Object -ComObject WScript.Shell).CreateShortcut('${join(folder, created).replaceAll("'", "''")}').TargetPath`)).stdout.trim()
+    assert.equal(target.toLowerCase(), file.toLowerCase())
+    await open(0)
+    await until(async () => (await extras()).includes(shortcut), '等待替换前的命令')
+    await rename(file, file + '.previous')
+    await writeFile(file, '新文件')
+    await click(shortcut)
+    await until(() => evaluate("document.querySelector('.operation-feedback.error')?.textContent.includes('身份')"), '拒绝对替换后的目标执行命令')
+    assert.deepEqual((await readdir(folder)).filter(name => name.endsWith('.lnk')), [created])
+    await refresh()
+  }
+
+  await verifySpaceFileMenu(appName)
+  for (const [names, commands] of [[false, true], [true, false], [false, false]]) {
+    await click('设置')
+    await until(() => evaluate("document.querySelector('input[name=show-default-app]')?.matches(':enabled')"), '通用菜单设置可用')
+    await evaluate(`for (const [name, enabled] of [['show-default-app', ${names}], ['show-explorer-commands', ${commands}]]) {
+      const checkbox = document.querySelector('input[name=' + name + ']')
+      if (checkbox.checked !== enabled) checkbox.click()
+    }`)
+    await click('保存并应用')
+    await until(async () => {
+      const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
+      return settings.ShowDefaultApp === names && settings.ShowExplorerCommands === commands
+        && await evaluate("document.querySelector('.settings-footer button').disabled === false")
+    }, '保存并应用右键菜单设置')
+    await evaluate("document.querySelector('.settings-toolbar button').click(); menuRequests.length = 0")
+    await open(0, 20)
+    if (names) await until(async () => await caption() === '用 ' + appName + ' 打开', '单独显示默认程序')
+    if (commands) await until(async () => (await extras()).length, '单独显示资源管理器命令')
+    assert.equal(await caption(), names ? '用 ' + appName + ' 打开' : '打开')
+    assert.equal(Boolean((await extras()).length), commands)
+    assert.deepEqual(await evaluate('menuRequests.map(r => r.name)'), names ? ['default_app_name'] : commands ? ['explorer_commands'] : [])
+    await key('Escape')
+  }
+}
+
+async function verifySpaceFileMenu(appName) {
+  // 用搜索夹具中的真实文件替换演示树图中的单个条目。路径和 NTFS 身份均由原生 Shell 校验。
+  await evaluate(`(async () => {
+    const tauri = window.__TAURI_INTERNALS__
+    const handler = tauri.transformCallback(({ payload }) => {
+      if (payload.type === 'spaceAnalysis') window.menuSpace = payload
+    })
+    await tauri.invoke('plugin:event|listen', { event: 'backend-message', target: { kind: 'Any' }, handler })
+  })()`)
+  await click('空间分析')
+  await until(() => evaluate('window.menuSpace?.folder && document.querySelector(".space-tile") !== null'), '空间分析夹具')
+  await evaluate(`(() => {
+    const input = document.querySelector('.space-address input')
+    input.value = 'C:\\\\演示\\\\目录009'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.form.requestSubmit()
+  })()`)
+  await until(() => evaluate("menuSpace.folder?.path.endsWith('目录009')"), '选择没有子目录的树图')
+  await evaluate(`(() => {
+    const event = 'backend-message'
+    const ids = Object.getOwnPropertyNames(window.__internal_unstable_listeners_object_id__[event]).map(Number)
+    const { name, key, identity } = window.fileFixtureResult.rows[0]
+    const [volumeName, fileReference] = identity.split('|')
+    const folder = { ...menuSpace.folder, children: [
+      { name, key, fileReference, directoryId: null, bytes: menuSpace.folder.bytes, sizeText: menuSpace.folder.sizeText, count: 1 }
+    ] }
+    window.__internal_unstable_listeners_function_id__({ event, payload: { ...menuSpace, volumeName, folder } }, ids)
+  })()`)
+  await until(() => evaluate('document.querySelector(".space-tile")?.title.includes("演示 文件.txt")'), '显示真实文件')
+  await evaluate(`document.querySelector('.space-tile').dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))`)
+  const popover = "document.querySelector('.item-menu:popover-open')"
+  await until(() => evaluate(`Boolean(${popover}?.querySelector('.explorer-commands button'))
+    && ${popover}.querySelector('button').textContent.trim() === ${JSON.stringify('用 ' + appName + ' 打开')}`), '空间分析默认程序与扩展命令')
+  assert.ok(await evaluate(`${popover}.textContent.includes('临时排除')`))
+  await evaluate(`${popover}.hidePopover()`)
+  await click('返回搜索')
+}
+
 async function verifySearchDelete() {
   const folder = await mkdtemp(join(output, 'delete-fixtures-'))
   const files = ['回收 甲.txt', '回收 乙', '永久 丙.txt', '回收 丁.txt', '占用 戊.txt'].map((name, index) => ({
@@ -481,7 +662,7 @@ async function verifySearchDelete() {
   const row = index => `document.querySelectorAll('tbody tr')[${index}]`
   const select = (index, ctrlKey = false) => evaluate(`${row(index)}.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: ${ctrlKey} }))`)
   const menu = index => evaluate(`${row(index)}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 120 }))`)
-  const deleteItem = "document.querySelector('.file-menu[role=menu] button:last-child')"
+  const deleteItem = "document.querySelector('.file-menu[role=menu] > button:last-of-type')"
   const key = async (modifiers = 0) => {
     const press = { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46, modifiers }
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', ...press })
@@ -1579,6 +1760,8 @@ try {
     await verifyNativeFileDrag()
   } else if (fileCommandsTest) {
     await verifySearchFileCommands()
+  } else if (fileMenuTest) {
+    await verifyFileMenu()
   } else if (searchDeleteTest) {
     await verifySearchDelete()
   } else if (searchServiceSettingsTest) {
@@ -1965,6 +2148,7 @@ try {
   else if (desktopInteractionTest) console.log('Windows 前台聚焦、结果多选与框选通过。')
   else if (nativeFileDragTest) console.log('Windows 向浏览器拖出跨目录多选文件通过。')
   else if (fileCommandsTest) console.log('Windows 搜索结果重命名、文件操作入口和快捷键通过。')
+  else if (fileMenuTest) console.log('Windows 文件菜单异步更新、目标身份、原生命令和独立开关通过。')
   else if (searchDeleteTest) console.log('Windows 搜索删除、回收站及永久删除确认和取消通过。')
   else if (searchServiceSettingsTest) console.log('Windows 搜索服务设置、监听控制及返回原视图通过。')
   else if (indexMemorySettingsTest) console.log('Windows 预计算排序即时切换、元数据列重启生效和文件夹大小偏好通过。')

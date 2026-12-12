@@ -10,6 +10,8 @@ internal sealed record DesktopSettings(bool SkipExitIndexSave = false, bool? Sea
     string Language = DesktopSettings.AutomaticLanguage)
 {
     public GrowthSettings Growth { get; init; } = new();
+    public bool ShowDefaultApp { get; init; } = true;
+    public bool ShowExplorerCommands { get; init; } = true;
     internal const string FileName = "settings.json";
     internal const string AutomaticLanguage = "auto";
 

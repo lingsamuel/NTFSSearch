@@ -6,6 +6,7 @@ import { fileMenuActions, type FileAction, type IndexStatus, type SpaceAnalysisR
   type SpaceExclusion, type SpaceHistoryResult, type SpaceVolumeCapacity, type SettingsStatus } from './desktop'
 import { formatCount, formatPercent, t } from './localization'
 import { layoutSpaceItems } from './space-treemap'
+import { moveMenuFocus, useFileMenu } from './file-menu'
 
 const props = defineProps<{
   result?: SpaceAnalysisResult
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   settings: []
   refreshCapacities: []
   action: [type: FileAction, key: string]
+  commandError: [message: string]
   exclude: [item: SpaceEntry]
   restore: [item?: SpaceExclusion]
   details: [requestId: number, directoryIds: string[], manualDirectoryIds: string[], branchIds: string[]]
@@ -54,6 +56,7 @@ const back = ref<HTMLButtonElement>()
 const tileMenu = ref<HTMLDivElement>()
 const exclusionPanel = ref<HTMLDivElement>()
 const menuItem = ref<SpaceEntry>()
+const { label, commands, load, finish } = useFileMenu(message => emit('commandError', message))
 const address = ref('')
 const addressEdited = ref(false)
 const width = ref(0)
@@ -167,6 +170,9 @@ watch([() => props.result?.requestId, () => drawing.value.ids.join(','), () => d
     emit('details', requestId, ids ? ids.split(',') : [], manualIds ? manualIds.split(',') : [], branchIds ? branchIds.split(',') : [])
 })
 watch([() => props.result, () => drawing.value.tiles], ([result, tiles], [previousResult, previousTiles]) => {
+  const item = menuItem.value
+  if (item && !tiles.some(tile => tile.item.key === item.key && tile.item.fileReference === item.fileReference
+    && tile.item.directoryId === item.directoryId)) tileMenu.value?.hidePopover()
   if (result === previousResult || !result?.activityPaths.length) return
   const previousKeys = new Set(previousTiles.map(tile => tile.key))
   const visibleKeys = new Set(tiles.map(tile => tile.key))
@@ -233,17 +239,30 @@ function showPopover(element: HTMLElement | undefined, left: number, top: number
 }
 
 async function openTileMenu(tile: Tile, event: MouseEvent | KeyboardEvent) {
-  if (!tile.item.key || props.pending || props.pathPending) return
+  const item = tile.item
+  if (!item.key || props.pending || props.pathPending) return
   if (event instanceof KeyboardEvent && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
   event.preventDefault()
   previousClick = undefined
+  finish()
   const target = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  menuItem.value = tile.item
+  menuItem.value = item
   await nextTick()
   if (event instanceof MouseEvent && (event.clientX || event.clientY))
     showPopover(tileMenu.value, event.clientX, event.clientY)
   else
     showPopover(tileMenu.value, target.left + 12, target.bottom)
+  const volume = props.result?.volumeName
+  const reference = item.directoryId ?? item.fileReference
+  if (tileMenu.value) load(tileMenu.value, props.settings, item.directoryId ? undefined : item.key,
+    volume && reference ? [volume + '|' + reference + '|' + item.key] : [])
+}
+
+function closeTileMenu(event: Event) {
+  if ((event as ToggleEvent).newState === 'closed') {
+    finish()
+    menuItem.value = undefined
+  }
 }
 
 function chooseTileAction(action: FileAction | 'exclude') {
@@ -410,13 +429,19 @@ onBeforeUnmount(() => {
         {{ t('space.unknownFiles', { count: formatCount(folder.unknownFiles) }) }}
       </span>
     </footer>
-    <div ref="tileMenu" class="file-menu space-popover" popover role="group" :aria-label="t('file.actions')">
+    <div ref="tileMenu" class="file-menu item-menu space-popover" popover role="group" :aria-label="t('file.actions')"
+      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands }"
+      @beforetoggle="closeTileMenu" @keydown="moveMenuFocus">
       <template v-if="menuItem">
         <button v-for="action in fileMenuActions" :key="action.type" type="button" @click="chooseTileAction(action.type)">
-          {{ t(action.label) }}
+          <span :title="label(action)">{{ label(action) }}</span>
         </button>
         <button v-if="!menuItem.directoryId" type="button" @click="chooseTileAction('openWith')">{{ t('file.openWith') }}</button>
         <button type="button" @click="chooseTileAction('exclude')">{{ t('space.exclude') }}</button>
+        <div v-if="commands.length" class="explorer-commands" role="group">
+          <button v-for="[id, name] in commands" :key="id" type="button" :title="name"
+            @click="finish(id); tileMenu?.hidePopover()"><span>{{ name }}</span></button>
+        </div>
       </template>
     </div>
     <div v-if="result?.exclusions.length" id="space-exclusions" ref="exclusionPanel"

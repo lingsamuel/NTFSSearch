@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod default_app;
+mod explorer_menu;
 mod file_clipboard;
 mod file_delete;
 mod file_drag;
@@ -320,6 +322,9 @@ fn main() {
             drag_files,
             delete_files,
             copy_files,
+            default_app::default_app_name,
+            explorer_menu::explorer_commands,
+            explorer_menu::finish_explorer_menu,
             rename_file
         ])
         .build(context)

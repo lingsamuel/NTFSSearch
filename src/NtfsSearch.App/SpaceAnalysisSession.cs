@@ -261,15 +261,16 @@ internal sealed class SpaceAnalysisSession(SearchHost host, Action<object> publi
         var source = new CancellationTokenSource();
         activeRoot = root;
         cancellation = source;
-        task = ExecuteAsync(request, target.RequestId, roots, root, directory, target.Path, selected.Layers!,
+        task = ExecuteAsync(request, target.RequestId, roots, selected.Volume, directory, target.Path, selected.Layers!,
             usage, sameDisplayedVolume ? trail : [], detailId, detailDirectories, detailBranch, changedParents,
             exclusions.Where(entry => entry.Key.Volume == key).Select(entry => entry.Value).ToArray(), source);
     }
 
-    private async Task ExecuteAsync(QueryRequest request, long requestId, string[] roots, string root, ulong directory, string? path,
+    private async Task ExecuteAsync(QueryRequest request, long requestId, string[] roots, NtfsVolume volume, ulong directory, string? path,
         IReadOnlyList<SearchIndex> layers, SpaceUsageIndex? previous, ulong[] fallback, long detailsRevision,
         ulong[] detailsRequested, ulong[] branch, ulong[] changedParents, SpaceExclusion[] excluded, CancellationTokenSource source)
     {
+        string root = volume.Root;
         SpaceUsageIndex? updated = null;
         SpaceFolder? result = null;
         DesktopText? error = null;
@@ -339,7 +340,7 @@ internal sealed class SpaceAnalysisSession(SearchHost host, Action<object> publi
                         selection = (requestId, root, directory, null, volumeKey);
                         Observe(volumeKey);
                     }
-                    Publish(requestId, roots, root, result, locale().Text(error), detailsRevision, details, sameScene ? activityPaths : []);
+                    Publish(requestId, roots, volume, result, locale().Text(error), detailsRevision, details, sameScene ? activityPaths : []);
                 }
             }
             TryStart();
@@ -362,11 +363,13 @@ internal sealed class SpaceAnalysisSession(SearchHost host, Action<object> publi
     private void PublishPathError(long requestId, DesktopText message)
         => publish(new { Type = "spacePathError", RequestId = requestId, Message = locale().Text(message) });
 
-    private void Publish(long requestId, string[] roots, string? root, SpaceFolder? folder, string? error,
+    private void Publish(long requestId, string[] roots, NtfsVolume? volume, SpaceFolder? folder, string? error,
         long detailsRevision, Dictionary<ulong, SpaceItem[]?> details, List<ulong[]> activityPaths)
         => publish(new
         {
-            Type = "spaceAnalysis", RequestId = requestId, Roots = roots, Root = root, VolumeKey = volumeKey, Error = error,
+            Type = "spaceAnalysis", RequestId = requestId, Roots = roots, Root = volume?.Root, VolumeKey = volumeKey, Error = error,
+            // 缓存键还包含挂载路径。Shell 操作使用与搜索结果相同的卷名和文件引用号。
+            VolumeName = volume?.Id,
             DoubleClickMilliseconds = doubleClickMilliseconds, DoubleClickWidth = doubleClickWidth,
             DoubleClickHeight = doubleClickHeight, DetailId = detailsRevision,
             Details = details.ToDictionary(pair => pair.Key.ToString("X16"),

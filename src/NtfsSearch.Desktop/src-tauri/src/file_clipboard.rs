@@ -1,20 +1,16 @@
-use crate::shell_files::{on_window_thread, ItemIdList};
-use std::{
-    mem::{size_of, ManuallyDrop},
-    path::PathBuf,
-    ptr,
+use crate::{
+    explorer_menu::{invoke_command, query_menu},
+    shell_files::{on_window_thread, ItemIdList},
 };
+use std::{mem::ManuallyDrop, path::PathBuf, ptr};
 use tauri::WebviewWindow;
 use windows::{
-    core::{Result as WinResult, PCSTR},
+    core::Result as WinResult,
     Win32::{
         Foundation::HWND,
-        UI::{
-            Shell::{
-                Common::ITEMIDLIST, IContextMenu, SHCreateDefaultContextMenu, SHGetDesktopFolder,
-                CMF_NORMAL, CMINVOKECOMMANDINFO, DEFCONTEXTMENU, SEE_MASK_NOASYNC,
-            },
-            WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL},
+        UI::Shell::{
+            Common::ITEMIDLIST, IContextMenu, SHCreateDefaultContextMenu, SHGetDesktopFolder,
+            DEFCONTEXTMENU,
         },
     },
 };
@@ -55,27 +51,11 @@ fn copy_paths(hwnd: HWND, paths: &[PathBuf], cut: bool) -> WinResult<()> {
     let context = unsafe { SHCreateDefaultContextMenu::<IContextMenu>(&selection) };
     unsafe { ManuallyDrop::drop(&mut selection.psf) };
     let context = context?;
-    unsafe {
-        let menu = CreatePopupMenu()?;
-        let verb = if cut {
-            windows::core::s!("cut")
-        } else {
-            windows::core::s!("copy")
-        };
-        let result = context
-            .QueryContextMenu(menu, 0, 1, 0x7fff, CMF_NORMAL)
-            .ok()
-            .and_then(|()| {
-                context.InvokeCommand(&CMINVOKECOMMANDINFO {
-                    cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
-                    fMask: SEE_MASK_NOASYNC,
-                    hwnd,
-                    lpVerb: PCSTR(verb.as_ptr()),
-                    nShow: SW_SHOWNORMAL.0,
-                    ..Default::default()
-                })
-            });
-        let _ = DestroyMenu(menu);
-        result
-    }
+    let _menu = query_menu(&context)?;
+    let verb = if cut {
+        windows::core::s!("cut")
+    } else {
+        windows::core::s!("copy")
+    };
+    invoke_command(&context, hwnd, verb)
 }

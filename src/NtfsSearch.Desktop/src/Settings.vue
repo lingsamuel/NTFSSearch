@@ -23,6 +23,8 @@ const tabs = computed(() => props.status?.searchServiceAvailable ? settingsTabs 
 
 const back = ref<HTMLButtonElement>()
 const language = ref('auto')
+const showDefaultApp = ref(true)
+const showExplorerCommands = ref(true)
 const enabled = ref(false)
 const port = ref<number | string>('')
 const portInput = ref<HTMLInputElement>()
@@ -68,6 +70,8 @@ const curl = computed(() => props.status?.address
 watch(() => props.status, status => {
   if (!status || status.busy) return
   if (!saved || status.language !== saved.language) language.value = status.language
+  if (!saved || status.showDefaultApp !== saved.showDefaultApp) showDefaultApp.value = status.showDefaultApp
+  if (!saved || status.showExplorerCommands !== saved.showExplorerCommands) showExplorerCommands.value = status.showExplorerCommands
   if (!saved || status.enabled !== saved.enabled) enabled.value = status.enabled
   if (!saved || status.port !== saved.port) port.value = status.port
   if (!saved || status.searchDirectorySizes !== saved.searchDirectorySizes)
@@ -131,6 +135,7 @@ function save() {
   }
   const service = props.status?.searchServiceAvailable ? { enabled: enabled.value, port: value } : {}
   emit('request', { type: 'applySettings', ...service, language: language.value,
+    showDefaultApp: showDefaultApp.value, showExplorerCommands: showExplorerCommands.value,
     searchDirectorySizes: searchDirectorySizes.value, skipExitIndexSave: !saveExitIndex.value,
     ...indexSettings, ...spaceVolumeSettings, growth: { ...growth } })
 }
@@ -177,6 +182,12 @@ defineExpose({ focusBack })
                 <option value="auto">{{ t('settings.followSystem') }}</option>
                 <option v-for="option in availableLanguages" :key="option.code" :value="option.code" :lang="option.code">{{ option.name }}</option>
               </select>
+            </label>
+            <label class="settings-toggle">
+              <input v-model="showDefaultApp" name="show-default-app" type="checkbox">{{ t('settings.showDefaultApp') }}
+            </label>
+            <label class="settings-toggle">
+              <input v-model="showExplorerCommands" name="show-explorer-commands" type="checkbox">{{ t('settings.showExplorerCommands') }}
             </label>
           </section>
           <section v-show="tab === 'search'" id="settings-panel-search" role="tabpanel" aria-labelledby="search-settings-title">

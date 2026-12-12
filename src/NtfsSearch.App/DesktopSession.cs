@@ -676,6 +676,8 @@ internal sealed partial class DesktopSession
         var next = settings with
         {
             Growth = request.Growth ?? settings.Growth,
+            ShowDefaultApp = request.ShowDefaultApp ?? settings.ShowDefaultApp,
+            ShowExplorerCommands = request.ShowExplorerCommands ?? settings.ShowExplorerCommands,
             SearchDirectorySizes = includeDirectories,
             SkipExitIndexSave = request.SkipExitIndexSave,
             PrecomputeSort = request.PrecomputeSort ?? settings.PrecomputeSort,
@@ -722,7 +724,8 @@ internal sealed partial class DesktopSession
             Busy: false, error, settings.SearchDirectorySizes, settings.SkipExitIndexSave,
             settings.PrecomputeSort, settings.IndexCreationTime, settings.IndexModifiedTime, settings.IndexFileSize,
             settings.Metadata != host.Metadata, settings.ShowSpaceVolumeCapacity, settings.SpaceVolumeShowFree,
-            settings.SpaceVolumeCapacityBar, settings.Language, locale.Tag, settings.Growth);
+            settings.SpaceVolumeCapacityBar, settings.Language, locale.Tag, settings.Growth,
+            settings.ShowDefaultApp, settings.ShowExplorerCommands);
         publish(settingsStatus);
     }
 
@@ -849,7 +852,8 @@ internal sealed partial class DesktopSession
     private sealed record SettingsStatus(bool SearchServiceAvailable, bool Enabled, int Port, string? Address, bool PortOverridden,
         bool Running, bool Busy, string? Error, bool SearchDirectorySizes, bool SkipExitIndexSave,
         bool PrecomputeSort, bool IndexCreationTime, bool IndexModifiedTime, bool IndexFileSize, bool IndexRestartRequired,
-        bool ShowSpaceVolumeCapacity, bool SpaceVolumeShowFree, bool SpaceVolumeCapacityBar, string Language, string EffectiveLanguage, GrowthSettings Growth)
+        bool ShowSpaceVolumeCapacity, bool SpaceVolumeShowFree, bool SpaceVolumeCapacityBar, string Language, string EffectiveLanguage,
+        GrowthSettings Growth, bool ShowDefaultApp, bool ShowExplorerCommands)
     {
         public string Type => "settingsStatus";
     }
@@ -864,5 +868,5 @@ internal sealed partial class DesktopSession
         bool? SpaceVolumeShowFree = null, bool? SpaceVolumeCapacityBar = null, bool IncludeFiles = true, bool IncludeDirectories = true,
         long? MinSizeBytes = null, long? MaxSizeBytes = null, DateOnly? CreatedFrom = null, DateOnly? CreatedThrough = null,
         DateOnly? ModifiedFrom = null, DateOnly? ModifiedThrough = null, string? Language = null,
-        GrowthSettings? Growth = null, long FromMs = 0, long ToMs = 0);
+        GrowthSettings? Growth = null, long FromMs = 0, long ToMs = 0, bool? ShowDefaultApp = null, bool? ShowExplorerCommands = null);
 }

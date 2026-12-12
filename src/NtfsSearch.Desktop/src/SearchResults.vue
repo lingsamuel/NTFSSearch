@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { fileMenuActions, type FileAction, type SearchRow, type SortField } from './desktop'
+import { fileMenuActions, type FileAction, type SearchRow, type SettingsStatus, type SortField } from './desktop'
+import { moveMenuFocus, useFileMenu } from './file-menu'
 import { fileTypeIcon, setVisibleFileTypes } from './file-type-icons'
 import { t } from './localization'
 
@@ -12,6 +13,7 @@ const props = defineProps<{
   emptyMessage: string
   indexFileSize: boolean
   indexModifiedTime: boolean
+  settings?: SettingsStatus
   renameFile: (key: string, name: string) => Promise<boolean>
 }>()
 const emit = defineEmits<{
@@ -20,6 +22,7 @@ const emit = defineEmits<{
   drag: [keys: string[]]
   delete: [keys: string[], permanent: boolean]
   clipboard: [keys: string[], cut: boolean]
+  commandError: [message: string]
 }>()
 
 const columns = [
@@ -33,6 +36,7 @@ const visibleColumns = computed(() => columns.filter(({ field }) =>
 const scroller = ref<HTMLElement>()
 const grid = ref<HTMLTableElement>()
 const menuElement = ref<HTMLDivElement>()
+const { label, commands, load, finish } = useFileMenu(message => emit('commandError', message))
 const menu = shallowRef<{ key: string; left: number; top: number }>()
 const columnWidths = shallowRef<number[]>()
 const columnDrag = shallowRef<{ index: number; pointer: number; startX: number; widths: number[] }>()
@@ -181,6 +185,7 @@ function clickRow(event: MouseEvent, row: SearchRow) {
 }
 
 function clearSelection() {
+  closeMenu()
   finishResultDrag(true)
   selected.value = new Set()
   activeKey.value = null
@@ -382,15 +387,17 @@ async function handleRenameKey(event: KeyboardEvent) {
   }
 }
 
-function finishMenuAction() {
+function finishMenuAction(command?: number) {
   if (menu.value) {
-    closeMenu()
+    finish(command)
+    menu.value = undefined
     grid.value?.focus({ preventScroll: true })
   }
 }
 
 async function openMenu(row: SearchRow, x: number, y: number) {
   if (props.pending) return
+  closeMenu()
   if (selected.value.has(targetKey(row))) activeKey.value = targetKey(row)
   else selectRow(targetKey(row))
   menu.value = { key: targetKey(row), left: x, top: y }
@@ -403,9 +410,11 @@ async function openMenu(row: SearchRow, x: number, y: number) {
     top: Math.max(4, Math.min(y, window.innerHeight - element.offsetHeight - 4)),
   }
   element.querySelector('button')?.focus({ preventScroll: true })
+  load(element, props.settings, singleSelection.value && !row.isDirectory ? row.key : undefined, selectedKeys())
 }
 
 function closeMenu() {
+  finish()
   menu.value = undefined
 }
 
@@ -415,12 +424,7 @@ function handleMenuKey(event: KeyboardEvent) {
     grid.value?.focus()
     event.preventDefault()
   }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    const buttons = Array.from(menuElement.value?.querySelectorAll('button') ?? [])
-    const index = buttons.findIndex(button => button === document.activeElement)
-    if (buttons.length) buttons[(index + buttons.length + (event.key === 'ArrowDown' ? 1 : -1)) % buttons.length].focus()
-    event.preventDefault()
-  }
+  moveMenuFocus(event)
 }
 
 function handleGridKey(event: KeyboardEvent) {
@@ -488,7 +492,7 @@ watch(visibleColumns, () => {
 })
 watch(() => props.rows, rows => {
   const keys = new Set(rows.map(targetKey))
-  if (menu.value && !keys.has(menu.value.key)) closeMenu()
+  if (menu.value && [...selected.value].some(key => !keys.has(key))) closeMenu()
   selected.value = new Set([...selected.value].filter(key => keys.has(key)))
   if (activeKey.value !== null && !keys.has(activeKey.value)) activeKey.value = selected.value.values().next().value ?? null
   if (selectionAnchor !== null && !keys.has(selectionAnchor)) selectionAnchor = null
@@ -580,12 +584,13 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
       <slot />
       <p v-if="emptyMessage" role="status">{{ emptyMessage }}</p>
     </div>
-    <div v-if="menu" ref="menuElement" class="file-menu" role="menu" :aria-label="t('file.actions')"
+    <div v-if="menu" ref="menuElement" class="file-menu item-menu" role="menu" :aria-label="t('file.actions')"
+      :class="{ extended: settings?.showDefaultApp || settings?.showExplorerCommands }"
       :style="{ left: menu.left + 'px', top: menu.top + 'px' }" @pointerdown.stop @keydown="handleMenuKey"
       @focusout="(event) => { if (!menuElement?.contains(event.relatedTarget as Node)) closeMenu() }">
       <template v-for="action in fileMenuActions" :key="action.type">
         <button type="button" role="menuitem" @click="runAction(action.type, menu.key)">
-          {{ t(action.label) }}
+          <span :title="label(action)">{{ label(action) }}</span>
           <kbd v-if="'shortcut' in action">{{ t(action.shortcut) }}</kbd>
         </button>
         <button v-if="action.type === 'open' && singleSelection && !singleSelection.isDirectory"
@@ -598,6 +603,10 @@ defineExpose({ clearSelection, focusSelection, scrollToStart })
         {{ t('file.delete') }}
         <kbd>Delete</kbd>
       </button>
+      <div v-if="commands.length" class="explorer-commands" role="group">
+        <button v-for="[id, name] in commands" :key="id" type="button" role="menuitem" :title="name"
+          @click="finishMenuAction(id)"><span>{{ name }}</span></button>
+      </div>
     </div>
   </section>
 </template>

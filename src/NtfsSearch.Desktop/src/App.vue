@@ -656,6 +656,7 @@ onBeforeUnmount(() => {
       <SearchResults v-show="!showingSpace" ref="resultsTable" :rows="fatal ? [] : result?.rows ?? []"
         :sort="sort" :descending="descending" :pending="pending" :empty-message="emptyMessage"
         :index-file-size="indexFileSize" :index-modified-time="indexModifiedTime"
+        :settings="settingsStatus" @command-error="showFeedback($event, true)"
         :rename-file="renameSearchResult" @sort="sortBy" @action="fileAction" @drag="startFileDrag"
         @delete="deleteSearchResults" @clipboard="copySearchResults">
         <div v-if="fatal" class="startup-error" role="alert">
@@ -700,6 +701,7 @@ onBeforeUnmount(() => {
         :capacities="spaceCapacities" :settings="settingsStatus" @refresh-capacities="refreshSpaceCapacities"
         :index-status="indexStatus" @view="viewSpace" @path="viewSpace(spaceRoot, '', $event)" @close="closeSpace"
         @settings="openSettings('space')"
+        @command-error="showFeedback($event, true)"
         @details="requestSpaceDetails"
         @action="(type, key) => sendAction({ type, key })" @exclude="excludeSpaceItem" @restore="restoreSpaceItems" />
     </div>

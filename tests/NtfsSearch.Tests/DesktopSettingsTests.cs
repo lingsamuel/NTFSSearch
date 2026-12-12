@@ -24,6 +24,28 @@ public sealed class DesktopSettingsTests
     }
 
     [Fact]
+    public void FileMenuPreferencesDefaultToEnabledAndPersistIndependently()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "settings.json"), """{"Language":"en"}""");
+            var settings = DesktopSettings.Load(directory);
+            Assert.True(settings.ShowDefaultApp);
+            Assert.True(settings.ShowExplorerCommands);
+            foreach (bool name in new[] { true, false })
+            foreach (bool commands in new[] { true, false })
+            {
+                var next = settings with { ShowDefaultApp = name, ShowExplorerCommands = commands };
+                next.Save(directory);
+                Assert.Equal(next, DesktopSettings.Load(directory));
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void LegacySettingsUseIndexDefaultsAndRoundTripEachPreference()
     {
         string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
