@@ -368,14 +368,14 @@ public sealed partial class SearchIndex
         => EnumerateOrdered(field, false, token, selection: selection);
 
     private IEnumerable<int> EnumerateOrdered(SortField field, bool descending, CancellationToken token, bool? knownOnly = null,
-        SearchSortSelection? selection = null, Action? beforeColdSort = null)
+        SearchSortSelection? selection = null, Action? beforeColdSort = null, int startPosition = 0)
     {
         var (order, known) = ResolveBaselineSortOrder(field, token, selection, beforeColdSort);
         int start = knownOnly == false ? known : 0;
         int end = knownOnly == true ? known : Count;
         if (!HasOrderCorrections)
         {
-            for (int position = start; position < end; position++)
+            for (int position = Math.Max(start, startPosition); position < end; position++)
             {
                 if ((position & 4095) == 0) token.ThrowIfCancellationRequested();
                 yield return ReadOrderId(order, known, descending, position);

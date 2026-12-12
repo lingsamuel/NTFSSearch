@@ -18,7 +18,7 @@ internal sealed class SearchQuery
     private const int MaxQueryCharacters = 4096;
     private readonly bool matchPath;
     internal string[] Terms { get; }
-    internal (int PrefixLength, string Name, byte[]? Ascii)[] Predicates { get; }
+    internal (int PrefixLength, string Name, byte[]? Ascii, bool NeedsUnicode)[] Predicates { get; }
     internal SearchFilter? Filter { get; }
     internal HashSet<string>? Extensions { get; }
 
@@ -37,27 +37,61 @@ internal sealed class SearchQuery
         Terms = Parse(text);
         if (Terms.Length > MaxQueryTerms) throw new SearchQueryLimitException(MaxQueryTerms, countsCharacters: false);
         Extensions = Filter?.CreateExtensionSet();
-        Predicates = new (int, string, byte[]?)[Terms.Length];
+        // 后缀按集合比较，不能用调用方可修改的数组引用判断两次查询是否相同。
+        if (Filter?.FileExtensions is not null) Filter = Filter with { FileExtensions = null };
+        Predicates = new (int, string, byte[]?, bool)[Terms.Length];
         for (int i = 0; i < Terms.Length; i++)
         {
             int prefix = Terms[i].LastIndexOf('\\') + 1;
             string name = Terms[i][prefix..];
-            Predicates[i] = (prefix, name, AsciiQuery.Encode(name));
+            var ascii = AsciiQuery.Encode(name);
+            Predicates[i] = (prefix, name, ascii, ascii is null && AsciiQuery.RequiresUnicode(name));
         }
     }
 
-    internal byte[]?[] MatchDirectories(DirectoryPaths directories, CancellationToken token)
+    /// <summary>返回可跳过的完整条件数。负值表示不能从上次命中缩小范围。</summary>
+    internal int ReusableTerms(SearchQuery previous)
+    {
+        if (matchPath != previous.matchPath || Filter != previous.Filter
+            || (Extensions is null ? previous.Extensions is not null
+                : previous.Extensions is null || !Extensions.SetEquals(previous.Extensions))
+            || Terms.Length < previous.Terms.Length) return -1;
+
+        for (int i = 0; i < previous.Terms.Length; i++)
+        {
+            string prior = previous.Terms[i];
+            if (Terms[i] == prior) continue;
+            if (i != previous.Terms.Length - 1 || !Terms[i].StartsWith(prior, StringComparison.Ordinal)) return -1;
+            // 补齐代理对会改变大小写折叠的单位。仅名称模式输入首个分隔符时，条件会扩展到父路径。
+            if (char.IsHighSurrogate(prior[^1]) && char.IsLowSurrogate(Terms[i][prior.Length])) return -1;
+            if (!matchPath && previous.Predicates[i].PrefixLength == 0 && Predicates[i].PrefixLength != 0) return -1;
+            return i;
+        }
+        return previous.Terms.Length;
+    }
+
+    internal byte[]?[] MatchDirectories(DirectoryPaths directories, CancellationToken token,
+        int startTerm, DesktopMatches? previous, byte[]? spareDirectories)
     {
         var states = new byte[]?[Terms.Length];
         bool needsPaths = false;
-        for (int i = 0; i < Terms.Length; i++)
+        for (int i = startTerm; i < Terms.Length; i++)
         {
             // 仅名称条件不访问父目录。显式路径仍需检查完整命中或跨越目录和文件名的匹配。
             if (!matchPath && Predicates[i].PrefixLength == 0) continue;
             needsPaths = true;
-            states[i] = new byte[directories.Length];
+            if (i == Terms.Length - 1 && spareDirectories is not null)
+            {
+                // 未命中的目录可跳过写入，循环使用的数组必须先恢复为未命中。
+                Array.Clear(spareDirectories);
+                states[i] = spareDirectories;
+            }
+            else states[i] = new byte[directories.Length];
         }
         if (!needsPaths) return states;
+        // 只有延长同一个无分隔符的词时，旧的父路径未命中才能直接沿用。
+        var prior = previous is not null && startTerm == previous.Query.Terms.Length - 1
+            && Predicates[startTerm].PrefixLength == 0 ? previous.LastTermDirectories : null;
         ScanRanges(directories.Length, token, Match);
         return states;
 
@@ -68,12 +102,16 @@ internal sealed class SearchQuery
             for (int d = start; d < end; d++)
             {
                 if ((d & 4095) == 0) token.ThrowIfCancellationRequested();
+                int first = prior is not null && prior[d] == 0 ? startTerm + 1 : startTerm;
+                if (first == Terms.Length) continue;
                 var path = directories.Get(d, scratch);
-                for (int i = 0; i < Terms.Length; i++)
+                for (int i = first; i < Terms.Length; i++)
                 {
                     if (states[i] is not { } matches) continue;
                     int length = Predicates[i].PrefixLength;
-                    if (path.Contains(Terms[i], StringComparison.OrdinalIgnoreCase)) matches[d] = 1;
+                    // 后半段可能在文件名内。目录不含非 ASCII 字符时依然要检查跨界的路径前缀。
+                    if ((!Predicates[i].NeedsUnicode || !Ascii.IsValid(path))
+                        && path.Contains(Terms[i], StringComparison.OrdinalIgnoreCase)) matches[d] = 1;
                     else if (length != 0)
                         matches[d] = path.EndsWith(Terms[i].AsSpan(0, length), StringComparison.OrdinalIgnoreCase)
                             ? (byte)2 : (byte)3;

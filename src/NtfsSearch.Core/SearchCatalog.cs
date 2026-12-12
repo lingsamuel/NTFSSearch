@@ -10,6 +10,10 @@ public sealed class SearchCatalog
     private readonly Dictionary<string, string?> generations = new(StringComparer.Ordinal);
     private PublishedSearchVolume[] published = [];
     private long version;
+    // 发布后字典只读，每个请求通过局部引用读取上一轮，避免长期存活的记录数组拖住历史结果。
+    private Dictionary<IndexRecord[], DesktopMatches> desktopMatches = [];
+    private long desktopRevision;
+    private int desktopReaders;
     private SearchSortSelection? desktopSort;
     private SearchSortSelection[]? precomputedSorts;
     private HashSet<object> sortOwners = NoSortOwners;
@@ -175,8 +179,21 @@ public sealed class SearchCatalog
     {
         var snapshot = indexes.Values.OrderBy(volume => volume.Id, StringComparer.Ordinal).ToArray();
         UpdateSortOwners(snapshot);
+        desktopMatches = KeepCurrentMatches(snapshot, desktopMatches);
         Volatile.Write(ref published, snapshot);
         Interlocked.Increment(ref version);
+    }
+
+    private static Dictionary<IndexRecord[], DesktopMatches> KeepCurrentMatches(PublishedSearchVolume[] snapshot,
+        Dictionary<IndexRecord[], DesktopMatches> matches)
+    {
+        if (matches.Count == 0) return matches;
+        var current = new Dictionary<IndexRecord[], DesktopMatches>(matches.Count);
+        foreach (var volume in snapshot)
+            foreach (var layer in volume.Layers)
+                if (matches.TryGetValue(layer.Records, out var prior) && prior.Paths == layer.Directories)
+                    current[layer.Records] = prior;
+        return current;
     }
 
     private PublishedSearchVolume CreateVolumeView(string volumeId, IReadOnlyList<SearchIndex> layers, string? volumeName)
@@ -240,9 +257,7 @@ public sealed class SearchCatalog
     {
         var timer = Stopwatch.StartNew();
         var search = new SearchQuery(text, matchPath, filter, sort, offset, limit, cancellationToken);
-        var (snapshot, selection, sortReady) = CaptureSearch(sort, desktop, checkSortReadiness: beforeColdSort is not null && limit > 0);
-        // 先给已知冷查询完整预算；实际读取排列时仍检查缓存是否已被逐出。
-        if (limit > 0 && !sortReady) beforeColdSort?.Invoke();
+        Dictionary<IndexRecord[], DesktopMatches>? previous = null;
         var cursors = new List<Cursor>();
         var queries = new List<PreparedSearch>();
         var queue = new PriorityQueue<Cursor, Priority>(Comparer<Priority>.Create((a, b) =>
@@ -254,6 +269,11 @@ public sealed class SearchCatalog
         }));
         try
         {
+            var (snapshot, selection, sortReady) = CaptureSearch(sort, desktop, beforeColdSort is not null && limit > 0,
+                out long revision, out previous);
+            // 先给已知冷查询完整预算；实际读取排列时仍检查缓存是否已被逐出。
+            if (limit > 0 && !sortReady) beforeColdSort?.Invoke();
+            var next = previous is null ? null : new Dictionary<IndexRecord[], DesktopMatches>(previous.Count);
             long total = 0;
             bool pending = false, failed = false;
             bool sortDirectories = includeDirectorySizes && sort == SortField.Size;
@@ -264,7 +284,10 @@ public sealed class SearchCatalog
                 {
                     // 匹配与计数绑定本次发布视图。每层只生成一份匹配位图。
                     var index = volume.Layers[layer];
-                    var query = index.Prepare(search, cancellationToken);
+                    DesktopMatches? prior = null;
+                    previous?.TryGetValue(index.Records, out prior);
+                    var query = index.Prepare(search, cancellationToken, desktop, prior);
+                    if (query.Retained is { } retained) next![index.Records] = retained;
                     total += query.TotalCount;
                     if (query.TotalCount == 0 || limit == 0)
                     {
@@ -279,8 +302,10 @@ public sealed class SearchCatalog
                     }
                     var order = sizes is { Length: > 0 } && sizes[layer].HasKnownDirectories ? sizes[layer] : null;
                     // 稀疏命中也要在第一次读取时排序。它不占用全列缓存，也不改变 HTTP 冷排序期限。
-                    bool needsSort = !query.RequiresFullOrder || selection is not null && !index.PrecomputeSort
-                        && (!index.IsSortCached(selection) || order is not null && !order.IsPrecomputed(selection));
+                    bool needsSort = !query.RequiresFullOrder
+                        ? query.Retained?.FindOrder(sort, descending, order) is null
+                        : selection is not null && !index.PrecomputeSort
+                            && (!index.IsSortCached(selection) || order is not null && !order.IsPrecomputed(selection));
                     var cursor = new Cursor(volume, layer, query.Ids(sort, descending, cancellationToken, order, selection, beforeColdSort).GetEnumerator(),
                         sizes, order, needsSort);
                     cursors.Add(cursor);
@@ -309,6 +334,7 @@ public sealed class SearchCatalog
                 if (rows.Count == limit) break;
                 if (cursor.Ids.MoveNext()) queue.Enqueue(cursor, cursor.Priority);
             }
+            if (next is not null) PublishMatches(snapshot, revision, next, cancellationToken);
             return new(total, rows, timer.Elapsed)
             {
                 VolumesReady = snapshot.Length, DirectoryRows = directoryRows, DesktopRows = desktopRows,
@@ -318,8 +344,29 @@ public sealed class SearchCatalog
         }
         finally
         {
+            if (previous is not null)
+                lock (gate) desktopReaders--;
             foreach (var cursor in cursors) cursor.Ids.Dispose();
             foreach (var query in queries) query.Dispose();
+        }
+    }
+
+    // 排序、归并和行构造均完成后才替换最近一次结果。取消和较晚完成的旧请求都不能抢占新输入。
+    private void PublishMatches(PublishedSearchVolume[] snapshot, long revision,
+        Dictionary<IndexRecord[], DesktopMatches> next, CancellationToken token)
+    {
+        lock (gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (revision != desktopRevision) return;
+            if (snapshot != published) next = KeepCurrentMatches(published, next);
+            if (desktopReaders == 1)
+            {
+                foreach (var (records, current) in next)
+                    if (desktopMatches.TryGetValue(records, out var old) && old.Paths == current.Paths)
+                        current.RecycleFrom(old);
+            }
+            desktopMatches = next;
         }
     }
 
@@ -344,10 +391,15 @@ public sealed class SearchCatalog
     }
 
     private (PublishedSearchVolume[] Snapshot, SearchSortSelection? Selection, bool SortReady) CaptureSearch(
-        SortField sort, bool desktop, bool checkSortReadiness)
+        SortField sort, bool desktop, bool checkSortReadiness,
+        out long revision, out Dictionary<IndexRecord[], DesktopMatches>? previous)
     {
         lock (gate)
         {
+            // 同时捕获匹配、排列与卷视图，避免换卷时把旧请求算作新请求。
+            revision = desktop ? ++desktopRevision : 0;
+            previous = desktop ? desktopMatches : null;
+            if (desktop) desktopReaders++;
             var snapshot = published;
             if (precomputedSorts is { } selections)
             {

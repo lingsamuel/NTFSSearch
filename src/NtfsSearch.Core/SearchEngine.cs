@@ -48,22 +48,45 @@ public sealed partial class SearchIndex
         return Prepare(new SearchQuery(text, matchPath, filter, SortField.Name, 0, 0, cancellationToken), cancellationToken);
     }
 
-    internal PreparedSearch Prepare(SearchQuery search, CancellationToken cancellationToken)
+    internal PreparedSearch Prepare(SearchQuery search, CancellationToken cancellationToken,
+        bool desktop = false, DesktopMatches? previous = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var filter = search.Filter;
         var terms = search.Predicates;
         if (filter is { IncludeFiles: false, IncludeDirectories: false }) return new(this, null, 0);
         if (terms.Length == 0 && filter is null) return new(this, null, VisibleCount);
-        var states = search.MatchDirectories(Directories, cancellationToken);
+        // 调用方已按记录数组查找。还要检查完整路径表，目录移动可能保留同一批记录。
+        if (previous?.Paths != Directories) previous = null;
+        int startTerm = previous is null ? -1 : search.ReusableTerms(previous.Query);
+        if (startTerm == terms.Length)
+        {
+            var current = previous!.Reuse(this, cancellationToken);
+            return new(this, current.Bits, current.Total, current);
+        }
+        var spareBits = previous?.TakeBits();
+        var spareDirectories = previous?.TakeDirectories();
+        if (startTerm < 0)
+        {
+            previous = null;
+            startTerm = 0;
+        }
+        var states = search.MatchDirectories(Directories, cancellationToken, startTerm, previous, spareDirectories);
         var extensions = search.Extensions;
+        if (previous is not null)
+        {
+            // 旧位图已经验证相同的元数据条件及后缀。
+            filter = null;
+            extensions = null;
+        }
         int words = (int)(((long)Count + 63) / 64);
-        var bits = ArrayPool<ulong>.Shared.Rent(Math.Max(words, 1));
+        // 所有位图字都会写入，只有本次扫描完整结束才会把数组交给桌面缓存。
+        var bits = desktop ? spareBits ?? new ulong[words] : ArrayPool<ulong>.Shared.Rent(Math.Max(words, 1));
         long total = 0;
         byte[]? memo = null;
         try
         {
-            if (terms.Length > 0 && terms[0].Name.Length > 0)
+            if (startTerm == 0 && terms.Length > 0 && terms[0].Name.Length > 0)
                 memo = Names.TryRentWorkspace(terms[0].Name, terms[0].PrefixLength != 0);
             void Scan(int startRow, int endRow)
             {
@@ -74,23 +97,27 @@ public sealed partial class SearchIndex
                 for (int w = from; w < to; w++)
                 {
                     if ((w & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
-                    int first = w * 64, end = (int)Math.Min(first + 64L, Count);
+                    int first = w * 64;
+                    ulong candidates = previous?.Bits[w] ?? (ulong.MaxValue >> (64 - Math.Min(64, Count - first)));
+                    if (!desktop && HiddenRows is not null) candidates &= ~HiddenRows[w];
                     ulong mask = 0;
-                    for (int id = first; id < end; id++)
+                    while (candidates != 0)
                     {
-                        if (!IsVisible(id)) continue;
+                        int id = first + BitOperations.TrailingZeroCount(candidates);
+                        candidates &= candidates - 1;
                         ref readonly var record = ref Records[id];
                         if (filter is not null && !filter.Matches(this, id)) continue;
                         bool matches = true;
-                        for (int t = 0; t < terms.Length; t++)
+                        for (int t = startTerm; t < terms.Length; t++)
                         {
                             byte state = states[t]?[record.Directory] ?? 0;
                             if (state == 1) continue;
                             if (state == 3) { matches = false; break; }
+                            ref readonly var term = ref terms[t];
+                            if (term.NeedsUnicode && Names.IsAscii(record.NameId)) { matches = false; break; }
                             byte cached = t == 0 && memo is not null ? memo[record.NameId] : (byte)0;
                             if (cached != 0) { if (cached == 1) { matches = false; break; } continue; }
-                            ref readonly var term = ref terms[t];
-                            bool found = Names.Matches(record.NameId, term.Name, term.Ascii, state == 2, scratch);
+                            bool found = Names.Matches(record.NameId, term.Name, term.Ascii, term.NeedsUnicode, state == 2, scratch);
                             if (t == 0 && memo is not null) memo[record.NameId] = found ? (byte)2 : (byte)1;
                             if (!found) { matches = false; break; }
                         }
@@ -101,46 +128,80 @@ public sealed partial class SearchIndex
                         mask |= 1UL << (id - first);
                     }
                     bits[w] = mask;
-                    local += BitOperations.PopCount(mask);
+                    local += BitOperations.PopCount(VisibleMatches(bits, w));
                 }
                 Interlocked.Add(ref total, local);
             }
             SearchQuery.ScanRanges(Count, cancellationToken, Scan);
 
             cancellationToken.ThrowIfCancellationRequested();
-            return new(this, bits, total);
+            var retained = desktop ? new DesktopMatches(search, this, bits, total, states.LastOrDefault()) : null;
+            return new(this, bits, total, retained);
         }
-        catch { ArrayPool<ulong>.Shared.Return(bits); throw; }
+        catch { if (!desktop) ArrayPool<ulong>.Shared.Return(bits); throw; }
         finally { if (memo is not null) Names.ReturnWorkspace(); }
     }
 
+    // 桌面缓存包括暂时隐藏的行。所有计数和按位图取行的路径都必须应用当前视图。
+    internal ulong VisibleMatches(ulong[] bits, int word) => bits[word] & ~(HiddenRows?[word] ?? 0);
+
+    private int[] SortMatches(ulong[] bits, int total, SortField sort, bool descending, CancellationToken token,
+        DirectorySizeOrder? directorySizes)
+    {
+        var ids = new int[total];
+        int next = 0, words = (int)(((long)Count + 63) / 64);
+        for (int w = 0; w < words; w++)
+        {
+            if ((w & 4095) == 0) token.ThrowIfCancellationRequested();
+            ulong mask = VisibleMatches(bits, w);
+            while (mask != 0)
+            {
+                ids[next++] = w * 64 + BitOperations.TrailingZeroCount(mask);
+                mask &= mask - 1;
+            }
+        }
+        return SortIndex.Sort(ids, (a, b) => directorySizes is null ? CompareAcross(this, a, this, b, sort, descending)
+            : CompareSizes(this, a, EffectiveSize(a, directorySizes), this, b, EffectiveSize(b, directorySizes), descending), token);
+    }
+
     internal IEnumerable<int> EnumerateMatches(ulong[]? bits, long total, SortField sort, bool descending, CancellationToken token,
-        DirectorySizeOrder? directorySizes = null, SearchSortSelection? selection = null, Action? beforeColdSort = null)
+        DirectorySizeOrder? directorySizes = null, SearchSortSelection? selection = null, Action? beforeColdSort = null,
+        DesktopMatches? retained = null)
     {
         if (bits is not null && total <= DirectMatchSortLimit)
         {
-            var ids = new int[(int)total];
-            int next = 0, words = (int)(((long)Count + 63) / 64);
-            for (int w = 0; w < words; w++)
-            {
-                if ((w & 4095) == 0) token.ThrowIfCancellationRequested();
-                ulong mask = bits[w];
-                while (mask != 0)
-                {
-                    ids[next++] = w * 64 + BitOperations.TrailingZeroCount(mask);
-                    mask &= mask - 1;
-                }
-            }
-            Array.Sort(ids, (a, b) => directorySizes is null ? CompareAcross(this, a, this, b, sort, descending)
-                : CompareSizes(this, a, EffectiveSize(a, directorySizes), this, b, EffectiveSize(b, directorySizes), descending));
+            var ids = retained?.FindOrder(sort, descending, directorySizes)
+                ?? SortMatches(bits, (int)total, sort, descending, token, directorySizes);
+            retained?.RememberOrder(sort, descending, directorySizes, ids);
             foreach (int id in ids) { token.ThrowIfCancellationRequested(); yield return id; }
             yield break;
         }
         if (!PrecomputeSort) selection ??= new(sort);
         if (directorySizes is not { HasKnownDirectories: true })
         {
-            foreach (int id in EnumerateOrdered(sort, descending, token, selection: selection, beforeColdSort: beforeColdSort))
-                if (Matches(id)) yield return id;
+            // 只有单个连续排列才对应稳定的位置。目录修正流和混合大小排序仍由原有归并处理。
+            var tracking = HasOrderCorrections ? null : retained;
+            var (prefix, position) = tracking?.ReadPrefix(sort, descending) ?? (Array.Empty<int>(), 0);
+            for (int i = 0; i < prefix.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return prefix[i];
+            }
+            List<int>? appended = null;
+            foreach (int id in EnumerateOrdered(sort, descending, token, selection: selection,
+                beforeColdSort: beforeColdSort, startPosition: position))
+            {
+                position++;
+                if (!Matches(id)) continue;
+                if (tracking is not null && (appended?.Count ?? prefix.Count) < DirectMatchSortLimit)
+                {
+                    // 只有确实越过已读部分时才复制，重复访问同一页无需新建行号数组。
+                    appended ??= new(prefix);
+                    appended.Add(id);
+                    tracking.RememberPrefix(sort, descending, appended, position);
+                }
+                yield return id;
+            }
             yield break;
         }
 
@@ -175,7 +236,7 @@ public sealed partial class SearchIndex
             for (int word = 0; word < words; word++)
             {
                 if ((word & 4095) == 0) token.ThrowIfCancellationRequested();
-                ulong mask = bits![word];
+                ulong mask = VisibleMatches(bits!, word);
                 while (mask != 0)
                 {
                     if (HasSize(word * 64 + BitOperations.TrailingZeroCount(mask))) return true;

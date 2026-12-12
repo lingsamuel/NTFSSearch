@@ -115,7 +115,7 @@ internal sealed class NameArena(int initialCapacity = NameArena.ChunkChars)
         Chunks[(int)(offset / ChunkChars)].AsSpan((int)(offset % ChunkChars), length);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool Matches(int id, string term, byte[]? lowerTerm, bool prefix, Span<char> scratch)
+    internal bool Matches(int id, string term, byte[]? lowerTerm, bool needsUnicode, bool prefix, Span<char> scratch)
     {
         if (term.Length == 0) return true;
         ulong descriptor = Descriptors[id];
@@ -125,6 +125,7 @@ internal sealed class NameArena(int initialCapacity = NameArena.ChunkChars)
         if (!ascii)
         {
             var text = Get((long)(descriptor >> 16), length);
+            if (needsUnicode && Ascii.IsValid(text)) return false;
             return prefix ? text.StartsWith(term, StringComparison.OrdinalIgnoreCase) : text.Contains(term, StringComparison.OrdinalIgnoreCase);
         }
         long offset = (long)((descriptor >> 16) & AsciiOffsetMask);
