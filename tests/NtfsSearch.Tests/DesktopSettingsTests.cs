@@ -6,6 +6,29 @@ namespace NtfsSearch.Tests;
 public sealed class DesktopSettingsTests
 {
     [Fact]
+    public void InvalidGrowthValuesKeepDisabledOptionsAndOtherLimits()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+        try
+        {
+            var saved = new DesktopSettings(Language: "en")
+            {
+                Growth = new(Enabled: false, Archive: false, Days: 0, LimitMiB: 42, SampleMinutes: -1, WriteMinutes: 90)
+            };
+            saved.Save(directory);
+            var defaults = new GrowthSettings();
+            var restored = DesktopSettings.Load(directory);
+            Assert.Equal(saved with
+            {
+                Growth = saved.Growth with { Days = defaults.Days, SampleMinutes = defaults.SampleMinutes }
+            }, restored);
+            Assert.False(saved.Growth.Valid);
+            Assert.True(restored.Growth.Valid);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void LegacySettingsEnableFolderSizesAndExplicitDisablePersists()
     {
         string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));

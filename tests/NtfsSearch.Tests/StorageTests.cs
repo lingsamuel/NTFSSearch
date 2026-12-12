@@ -65,6 +65,27 @@ public class StorageTests
         Assert.Equal(1, index.Search("工作").TotalCount);
     }
 
+    [Theory]
+    [InlineData("bad,32,0", "Size")]
+    [InlineData("9223372036854775808,32,0", "Size")]
+    [InlineData("10,4294967296,0", "Attributes")]
+    [InlineData("10,32,-1", "Date Modified")]
+    public void InvalidEfuValueReportsRecordStartAndColumn(string values, string column)
+    {
+        const string prefix = "Filename,Size,Attributes,Date Modified\n\"C:\\line\nbreak\",12,32,0\n";
+        var error = Assert.Throws<InvalidDataException>(() =>
+            EfuImporter.Read(new StringReader(prefix + "C:\\last," + values)));
+        Assert.Contains("第 4 行", error.Message);
+        Assert.Contains(column, error.Message);
+    }
+
+    [Fact]
+    public void MalformedEfuHeaderIsAnImportError()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => EfuImporter.Read(new StringReader("\"Filename,Size")));
+        Assert.Contains("第 1 行", error.Message);
+    }
+
     [Fact]
     public void SnapshotRoundTripPreservesUnpairedUtf16AndDetectsCorruption()
     {

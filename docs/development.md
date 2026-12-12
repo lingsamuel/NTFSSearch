@@ -35,6 +35,8 @@
 
 各版本的 CLI 均支持 EFU 导入、静态快照查询和显式扫描。
 
+用 `NtfsSearch.Cli.exe import list.efu output.ntidx` 导入本地路径列表。EFU 表头或记录解析失败时，CLI 在标准错误中报告出错的行，数值错误同时标出列名。导入失败返回退出码 1，保留原有输出快照。
+
 ```sh
 dotnet run --project src/NtfsSearch.Cli -c Release -- drives
 dotnet run --project src/NtfsSearch.Cli -c Release -- bench 1000000 report.json shuffled 5

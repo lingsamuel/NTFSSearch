@@ -27,7 +27,7 @@ internal sealed record DesktopSettings(bool SkipExitIndexSave = false, bool? Sea
         if (!AtomicFile.ExistsWithReplaceGrace(path)) return new();
         var saved = JsonSerializer.Deserialize<DesktopSettings>(AtomicJson.ReadText(path))
             ?? throw new JsonException("应用设置为空。");
-        return saved.Growth is { Valid: true } ? saved : saved with { Growth = new() };
+        return saved with { Growth = saved.Growth?.Normalize() ?? new() };
     }
 
     internal void Save(string directory)
