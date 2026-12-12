@@ -40,7 +40,7 @@ public sealed class AutomaticVolumeLoader(IAutomaticVolumeBackend backend, Searc
             var oldStatuses = Statuses.ToDictionary(s => s.Root, StringComparer.Ordinal);
             var next = new VolumeStatus[volumes.Count];
             var visible = new bool[volumes.Count];
-            var pending = new List<(NtfsVolume Volume, int Position)>();
+            var pending = new List<(NtfsVolume Volume, int Position, string Key, string Revision)>();
             for (int position = 0; position < volumes.Count; position++)
             {
                 var volume = volumes[position];
@@ -49,11 +49,7 @@ public sealed class AutomaticVolumeLoader(IAutomaticVolumeBackend backend, Searc
                 var status = backend.ReadVolumeStatus(volume);
                 visible[position] = catalog.Contains(key);
                 if (!attempted.TryGetValue(key, out string? previous) || previous != revision)
-                {
-                    // 先记录已尝试的版本；损坏主库回退后也不会每两秒反复加载同一损坏版本。
-                    attempted[key] = revision;
-                    pending.Add((volume, position));
-                }
+                    pending.Add((volume, position, key, revision));
                 else if (oldStatuses.TryGetValue(volume.Root, out var old) && status.Message == "等待后台采集") status = old;
                 next[position] = status;
             }
@@ -72,7 +68,6 @@ public sealed class AutomaticVolumeLoader(IAutomaticVolumeBackend backend, Searc
             async Task EnsureCollector()
             {
                 if (collectorAttempted && !retryCollector && !backend.CollectorNeedsRestart) return;
-                collectorAttempted = true;
                 try { await backend.EnsureCollectorAsync(token); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 {
@@ -84,6 +79,7 @@ public sealed class AutomaticVolumeLoader(IAutomaticVolumeBackend backend, Searc
                     }
                     StatusChanged?.Invoke();
                 }
+                collectorAttempted = true;
             }
             string RequestRebuild(NtfsVolume volume)
             {
@@ -98,20 +94,24 @@ public sealed class AutomaticVolumeLoader(IAutomaticVolumeBackend backend, Searc
                 {
                     try
                     {
-                        if (await backend.LoadAsync(work.Volume, cancellation) is not { } loaded) return;
-                        var layers = loaded.Layers ?? [loaded.Index];
-                        catalog.PublishLayers(VolumeCache.Key(work.Volume), layers, loaded.Manifest?.SnapshotFile, work.Volume.Id);
-                        backend.OnPublished(work.Volume, loaded.Manifest?.SnapshotFile);
-                        string repairError = loaded.UsedBackup ? RequestRebuild(work.Volume) : "";
-                        long count = layers.Sum(i => (long)i.VisibleCount);
-                        UpdateStatus(work.Position, loaded.UsedBackup ? "缓存损坏，已自动回退上一代，等待重建" + repairError
-                            : $"已加载 {count:N0} 个对象", loadedCount: count, hasError: loaded.UsedBackup);
+                        if (await backend.LoadAsync(work.Volume, cancellation) is { } loaded)
+                        {
+                            var layers = loaded.Layers ?? [loaded.Index];
+                            catalog.PublishLayers(work.Key, layers, loaded.Manifest?.SnapshotFile, work.Volume.Id);
+                            backend.OnPublished(work.Volume, loaded.Manifest?.SnapshotFile);
+                            string repairError = loaded.UsedBackup ? RequestRebuild(work.Volume) : "";
+                            long count = layers.Sum(i => (long)i.VisibleCount);
+                            UpdateStatus(work.Position, loaded.UsedBackup ? "缓存损坏，已自动回退上一代，等待重建" + repairError
+                                : $"已加载 {count:N0} 个对象", loadedCount: count, hasError: loaded.UsedBackup);
+                        }
                     }
                     catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
                     {
                         string repairError = e is InvalidDataException ? RequestRebuild(work.Volume) : "";
                         UpdateStatus(work.Position, e.Message + repairError, hasError: true);
                     }
+                    // 仅记住已完成或已报告损坏的版本。未调度和中途取消的卷下次仍可重试。
+                    lock (statusGate) attempted[work.Key] = work.Revision;
                 });
             await Task.WhenAll(collector, loading);
         }

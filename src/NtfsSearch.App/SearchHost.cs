@@ -124,7 +124,7 @@ internal sealed class SearchHost
 
         var backend = new MemoryVolumeBackend(catalog, ReadStartup, cacheDirectory, Metadata, History);
         backend.StatusChanged += () => StatusChanged?.Invoke();
-        backend.Progress += (message, failure) => Progress?.Invoke(message, failure);
+        backend.Progress += message => Progress?.Invoke(message, false);
         backend.FileActivity += (key, parents) => FileActivity?.Invoke(key, parents);
         windowsBackend = backend;
         await backend.RunAsync(token);

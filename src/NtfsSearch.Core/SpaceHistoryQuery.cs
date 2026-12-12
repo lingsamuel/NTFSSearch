@@ -9,7 +9,7 @@ internal sealed record SpaceHistoryResult(string Path, bool Partial, bool Coarse
 /// <summary>存档和未落盘数据使用同一查询，只累计所选路径的直接下一级，避免重复计算祖先。</summary>
 internal sealed class SpaceHistoryQuery(string path, long from, long to)
 {
-    private readonly Dictionary<string, SpaceDelta> rows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SpaceDelta> rows = new(StringComparer.Ordinal);
     private readonly List<SpaceSample> samples = [];
     private readonly List<HistoryRange> coverage = [];
     private bool coarse;
@@ -32,8 +32,8 @@ internal sealed class SpaceHistoryQuery(string path, long from, long to)
 
     internal void Accumulate(string parent, SpaceDelta delta)
     {
-        // 已按卷 GUID 过滤。盘符改变时保留原相对路径，以当前盘符导航。
-        if (parent.Length < 3 || !parent.AsSpan(2).StartsWith(path.AsSpan(2), StringComparison.OrdinalIgnoreCase)) return;
+        // 已按卷 GUID 过滤。盘符可以改变，卷内路径须保持 NTFS 区分大小写的目录边界。
+        if (parent.Length < 3 || !parent.AsSpan(2).StartsWith(path.AsSpan(2), StringComparison.Ordinal)) return;
         int separator = parent.IndexOf('\\', path.Length);
         var key = separator < 0 ? path : string.Concat(path.AsSpan(), parent.AsSpan(path.Length, separator + 1 - path.Length));
         rows[key] = rows.GetValueOrDefault(key) + delta;
@@ -56,7 +56,7 @@ internal sealed class SpaceHistoryQuery(string path, long from, long to)
             return new HistoryRow(direct ? "" : pair.Key[path.Length..^1], pair.Key, direct,
                 delta.Added, delta.Released, delta.MovedIn, delta.MovedOut);
         }).OrderByDescending(row => row.Added - row.Released).ThenByDescending(row => row.Added)
-            .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+            .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ThenBy(row => row.Name, StringComparer.Ordinal).ToArray();
         samples.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
         return new(path, partial, coarse, resolution, spans, samples, result);
     }

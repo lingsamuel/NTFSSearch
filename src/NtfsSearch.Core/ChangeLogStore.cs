@@ -315,14 +315,18 @@ public sealed class ChangeLogStore : IDisposable
         long sequence = reader.ReadInt64(); ulong id = reader.ReadUInt64(); long from = reader.ReadInt64(), to = reader.ReadInt64();
         int encodedCount = reader.ReadInt32();
         bool hasCreation = encodedCount < 0;
-        int count = ValidateCount(hasCreation ? ~encodedCount : encodedCount, 65536);
+        // 写端按帧字节数限制，不按对象数截断。用剩余字节和最小编码长度限制分配，
+        // 兼容已经提交的大批次，同时拒绝不可能容纳这些记录的短帧。
+        int minimumFileBytes = sizeof(ulong) + 3 * sizeof(bool) + (hasCreation ? sizeof(bool) : 0) + sizeof(int);
+        int count = ValidateCount(stream, hasCreation ? ~encodedCount : encodedCount, minimumFileBytes);
         var files = new IndexedFileState[count];
         for (int i = 0; i < count; i++)
         {
             ulong reference = reader.ReadUInt64(); bool directory = reader.ReadBoolean();
             long? size = reader.ReadBoolean() ? reader.ReadInt64() : null, ticks = reader.ReadBoolean() ? reader.ReadInt64() : null;
             long? created = hasCreation && reader.ReadBoolean() ? reader.ReadInt64() : null;
-            int links = ReadCount(reader, 4096); var names = new IndexedLink[links];
+            int links = ValidateCount(stream, reader.ReadInt32(), sizeof(ulong) + 2 * sizeof(int));
+            var names = new IndexedLink[links];
             for (int n = 0; n < links; n++) names[n] = new(reader.ReadUInt64(), ReadText(reader), ReadText(reader));
             files[i] = new(reference, directory, names, size, ticks, created);
         }
@@ -333,12 +337,15 @@ public sealed class ChangeLogStore : IDisposable
     { writer.Write(value.Length); writer.Write(MemoryMarshal.AsBytes(value.AsSpan())); }
     private static string ReadText(BinaryReader reader)
     {
-        int count = ReadCount(reader, 65535);
-        if (reader.BaseStream.Length - reader.BaseStream.Position < count * 2L) throw new InvalidDataException("变化事务字符串越界。");
+        int count = ValidateCount(reader.BaseStream, reader.ReadInt32(), sizeof(char));
         char[] text = new char[count]; reader.BaseStream.ReadExactly(MemoryMarshal.AsBytes(text.AsSpan())); return new(text);
     }
-    private static int ReadCount(BinaryReader reader, int maximum) => ValidateCount(reader.ReadInt32(), maximum);
-    private static int ValidateCount(int count, int maximum)
-    { if (count < 0 || count > maximum) throw new InvalidDataException("变化事务数量越界。"); return count; }
+    private static int ValidateCount(Stream stream, int count, int minimumBytes)
+    {
+        if (count < 0) throw new InvalidDataException("变化事务数量越界。");
+        if (count > (stream.Length - stream.Position) / minimumBytes)
+            throw new EndOfStreamException("剩余数据无法容纳声明的记录。");
+        return count;
+    }
     private sealed record Header(string BaseId, string LogId, string Epoch, long Anchor, JournalPosition Position, long Bytes);
 }

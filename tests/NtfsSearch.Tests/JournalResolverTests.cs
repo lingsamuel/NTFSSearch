@@ -68,6 +68,18 @@ public class JournalResolverTests
     }
 
     [Fact]
+    public void FileRenamedIntoExcludedLocationBeforeDeletionStillLosesItsPublicName()
+    {
+        var resolver = new JournalChangeResolver(Data, id => new(id, false, []), 99);
+        var rename = new JournalBatch(new(1, 0), new(1, 2),
+            [new(10, 5, 0, 0x1000, 0, "outside"), new(10, 99, 1, 0x2000, 0, DesktopSettings.FileName)]);
+        var delete = new JournalBatch(rename.To, new(1, 3),
+            [new(10, 99, 2, 0x200, 0, DesktopSettings.FileName)]);
+        var changes = resolver.Resolve(rename, rename.From).Files.Concat(resolver.Resolve(delete, delete.From).Files);
+        Assert.Empty(Assert.Single(changes).Links);
+    }
+
+    [Fact]
     public void RenameSplitAcrossBatchesRetainsExternalOrigin()
     {
         bool outside = true;

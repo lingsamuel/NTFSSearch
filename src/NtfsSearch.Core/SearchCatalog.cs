@@ -238,12 +238,11 @@ public sealed class SearchCatalog
         CancellationToken cancellationToken, SearchFilter? filter, bool includeDirectorySizes, bool desktop,
         Action? beforeColdSort = null)
     {
-        SearchIndex.ValidateRequest(text, sort, offset, limit, cancellationToken);
-        filter?.Validate();
         var timer = Stopwatch.StartNew();
+        var search = new SearchQuery(text, matchPath, filter, sort, offset, limit, cancellationToken);
         var (snapshot, selection, sortReady) = CaptureSearch(sort, desktop, checkSortReadiness: beforeColdSort is not null && limit > 0);
         // 先给已知冷查询完整预算；实际读取排列时仍检查缓存是否已被逐出。
-        if (!sortReady) beforeColdSort?.Invoke();
+        if (limit > 0 && !sortReady) beforeColdSort?.Invoke();
         var cursors = new List<Cursor>();
         var queries = new List<PreparedSearch>();
         var queue = new PriorityQueue<Cursor, Priority>(Comparer<Priority>.Create((a, b) =>
@@ -265,9 +264,14 @@ public sealed class SearchCatalog
                 {
                     // 匹配与计数绑定本次发布视图。每层只生成一份匹配位图。
                     var index = volume.Layers[layer];
-                    var query = index.Prepare(text, matchPath, cancellationToken, filter);
-                    queries.Add(query); total += query.TotalCount;
-                    if (query.TotalCount == 0 || limit == 0) continue;
+                    var query = index.Prepare(search, cancellationToken);
+                    total += query.TotalCount;
+                    if (query.TotalCount == 0 || limit == 0)
+                    {
+                        query.Dispose();
+                        continue;
+                    }
+                    queries.Add(query);
                     if (sortDirectories && volume.SupportsDirectorySizes)
                     {
                         pending |= sizes is null;
@@ -307,6 +311,7 @@ public sealed class SearchCatalog
             return new(total, rows, timer.Elapsed)
             {
                 VolumesReady = snapshot.Length, DirectoryRows = directoryRows, DesktopRows = desktopRows,
+                DesktopTerms = desktop ? search.Terms : [],
                 DirectorySortPending = pending, DirectorySortFailed = failed
             };
         }

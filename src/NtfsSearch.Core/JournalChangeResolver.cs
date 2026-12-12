@@ -3,6 +3,7 @@ namespace NtfsSearch.Core;
 public sealed class JournalChangeResolver(string dataDirectory, Func<ulong, IndexedFileState> readState)
 {
     private const uint Relevant = 0x0001b33f;
+    private const uint FileDelete = 0x00000200;
     private readonly string dataRoot = Path.GetFullPath(dataDirectory).Replace('/', '\\');
     private readonly bool portableDataOnly;
     private readonly ulong? portableDirectory;
@@ -31,6 +32,10 @@ public sealed class JournalChangeResolver(string dataDirectory, Func<ulong, Inde
                 && (reason & 0x00013300) == 0) continue;
             // 由采集端区分短暂占用和日志失效。解析端再次重试会掩盖需要整卷恢复的错误。
             var current = readState(group.Key);
+            // 按 FRN 读到的是此刻的状态。删除记录之前可能还有子树移出，不能在较早的
+            // 日志水位上递归隐藏后代。移入排除区的条目仍有原始链接，继续按下面的边界处理。
+            bool isDirectory = current.IsDirectory || group.Any(r => (r.Attributes & 16) != 0);
+            if (isDirectory && current.Links.Count == 0 && (reason & FileDelete) == 0) continue;
             bool hasInternal = current.Links.Any(link => IsInternal(link, current.IsDirectory));
             bool wasInternal = internalFiles.Contains(group.Key);
             bool hadExternal = externallyLinkedInternalFiles.Contains(group.Key) || pendingExternalRenames.Contains(group.Key);
@@ -66,7 +71,7 @@ public sealed class JournalChangeResolver(string dataDirectory, Func<ulong, Inde
                 if (wasInternal) reentered.Add(group.Key);
             }
             if (!hasInternal && links.Length > 0) internalFiles.Remove(group.Key);
-            files.Add(current with { Links = links, IsDirectory = current.IsDirectory || group.Any(r => (r.Attributes & 16) != 0) });
+            files.Add(current with { Links = links, IsDirectory = isDirectory });
         }
         return new(durableFrom, batch.To, files);
     }

@@ -26,7 +26,8 @@ public sealed partial class SearchIndex
     private int[][]? corrections;
     private int[]? correctionKnown;
     private int[]? correctionRows;
-    private bool[]? correctionDirectories;
+    private const byte SortChanged = 1, PathMoved = 2;
+    private byte[]? correctionDirectories;
     internal bool HasOrderCorrections => corrections is not null || correctionRows is not null;
     public int Count => Records.Length;
     public int VisibleCount { get; private set; }
@@ -84,7 +85,8 @@ public sealed partial class SearchIndex
         public IEnumerator<int> GetEnumerator() { for (int i = 0; i < count; i++) yield return start + i; }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
-    internal SearchIndex WithView(ulong[]? hidden, string[] directories, CancellationToken token, string? storageId = null)
+    internal SearchIndex WithView(ulong[]? hidden, string[] directories, CancellationToken token, string? storageId = null,
+        Action<SearchIndex, int, string>? movedFile = null)
     {
         var view = new SearchIndex(Names, Records, directories, token, storedOrders: orders, storedKnown: knownCounts,
             fileReferences: FileReferences, directoryReferences: DirectoryReferences, hiddenRows: hidden, storageId: storageId ?? StorageId, bigSizes: BigSizes,
@@ -96,17 +98,34 @@ public sealed partial class SearchIndex
         {
             // 以完整排列所在视图为参照累计修正。小目录改名只需排序受影响的行。
             var source = PrecomputeSort ? IdentitySource : BaselineSortSource;
-            var changed = new bool[directories.Length];
-            for (int d = 0; d < changed.Length; d++) changed[d] = directories[d] != source.Directories[d];
-            var affected = new List<int>();
+            // 移动按上次可见路径判断，排序修正按排列基线判断。移回原位时两者可能不同。
+            // 每个目录只比较一次，同一字节的两个标记共用下面的行遍历。
+            var changed = new byte[directories.Length];
+            for (int d = 0; d < changed.Length; d++)
+            {
+                if (directories[d] != source.Directories[d]) changed[d] = SortChanged;
+                if (movedFile is not null && directories[d] != Directories[d]) changed[d] |= PathMoved;
+            }
+            List<int>? affected = [];
             for (int id = 0; id < Count; id++)
             {
                 if ((id & 65535) == 0) token.ThrowIfCancellationRequested();
-                if (!changed[Records[id].Directory]) continue;
+                int slot = Records[id].Directory;
+                byte flags = changed[slot];
+                if (flags == 0) continue;
+                if ((flags & PathMoved) != 0 && !Records[id].IsDirectory && view.IsVisible(id))
+                    movedFile!(this, id, directories[slot]);
+                if (affected is null || (flags & SortChanged) == 0) continue;
                 // 大范围改名直接换用新基线，避免同时缓存两份接近整卷的排列。
-                if (!PrecomputeSort && affected.Count >= Count / 2) return view;
+                if (!PrecomputeSort && affected.Count >= Count / 2)
+                {
+                    if (movedFile is null) return view;
+                    affected = null;
+                    continue;
+                }
                 affected.Add(id);
             }
+            if (affected is null) return view;
             if (!PrecomputeSort)
             {
                 if (affected.Count == 0) view.sortSource = source;
@@ -369,7 +388,7 @@ public sealed partial class SearchIndex
         for (int position = 0; old < end || next < correctionsEnd; position++)
         {
             if ((position & 4095) == 0) token.ThrowIfCancellationRequested();
-            while (old < end && correctionDirectories![Records[ReadOrderId(order, known, descending, old)].Directory])
+            while (old < end && (correctionDirectories![Records[ReadOrderId(order, known, descending, old)].Directory] & SortChanged) != 0)
             {
                 if ((old & 4095) == 0) token.ThrowIfCancellationRequested();
                 old++;

@@ -31,6 +31,25 @@ public class ChangeLogTests
     }
 
     [Fact]
+    public void LargeCommittedBatchReopensWithinTheFrameLimit()
+    {
+        string root = Temporary();
+        try
+        {
+            var start = new JournalPosition(1, 0);
+            var end = new JournalPosition(1, 10);
+            var files = Enumerable.Range(10, 65537).Select(id => new IndexedFileState((ulong)id, false, [])).ToArray();
+            using (var writer = new ChangeLogStore(root, "base", start, writable: true))
+                Assert.Equal(end, writer.Append(new(start, end, files)).Position);
+            using var reader = new ChangeLogStore(root, "base", start);
+            var restored = Assert.Single(reader.ReadAfter(0)).Transaction;
+            Assert.Equal(end, restored.To);
+            Assert.Equal(files.Select(f => f.FileReference), restored.Files.Select(f => f.FileReference));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void LegacyTransactionPayloadStillDecodes()
     {
         using var bytes = new MemoryStream();

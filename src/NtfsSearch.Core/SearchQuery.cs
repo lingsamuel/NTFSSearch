@@ -10,8 +10,63 @@ internal sealed class SearchQueryLimitException(int limit, bool countsCharacters
     internal bool CountsCharacters { get; } = countsCharacters;
 }
 
-internal static class SearchQuery
+// 各卷和增量层共享同一组名称谓词。目录状态和匹配位图只属于各自的索引层。
+internal sealed class SearchQuery
 {
+    private const int MaxQueryTerms = 64;
+    private const int MaxQueryCharacters = 4096;
+    private readonly bool matchPath;
+    internal string[] Terms { get; }
+    internal (int PrefixLength, string Name, byte[]? Ascii)[] Predicates { get; }
+    internal SearchFilter? Filter { get; }
+    internal HashSet<string>? Extensions { get; }
+
+    internal SearchQuery(string text, bool matchPath, SearchFilter? filter, SortField sort, int offset, int limit,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        if (!Enum.IsDefined(sort)) throw new ArgumentOutOfRangeException(nameof(sort));
+        if (text.Length > MaxQueryCharacters) throw new SearchQueryLimitException(MaxQueryCharacters, countsCharacters: true);
+        token.ThrowIfCancellationRequested();
+        filter?.Validate();
+        Filter = filter?.IsEmpty == true ? null : filter;
+        this.matchPath = matchPath;
+        Terms = Parse(text);
+        if (Terms.Length > MaxQueryTerms) throw new SearchQueryLimitException(MaxQueryTerms, countsCharacters: false);
+        Extensions = Filter?.CreateExtensionSet();
+        Predicates = new (int, string, byte[]?)[Terms.Length];
+        for (int i = 0; i < Terms.Length; i++)
+        {
+            int prefix = Terms[i].LastIndexOf('\\') + 1;
+            string name = Terms[i][prefix..];
+            Predicates[i] = (prefix, name, AsciiQuery.Encode(name));
+        }
+    }
+
+    internal byte[]?[] MatchDirectories(string[] directories, CancellationToken token)
+    {
+        var states = new byte[]?[Terms.Length];
+        for (int i = 0; i < Terms.Length; i++)
+        {
+            int length = Predicates[i].PrefixLength;
+            // 仅名称条件不访问父目录。显式路径仍需检查完整命中或跨越目录和文件名的匹配。
+            if (!matchPath && length == 0) continue;
+            var prefix = Terms[i].AsSpan(0, length);
+            var matches = states[i] = new byte[directories.Length];
+            for (int d = 0; d < directories.Length; d++)
+            {
+                if ((d & 4095) == 0) token.ThrowIfCancellationRequested();
+                if (directories[d].Contains(Terms[i], StringComparison.OrdinalIgnoreCase)) matches[d] = 1;
+                else if (length != 0)
+                    matches[d] = directories[d].AsSpan().EndsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                        ? (byte)2 : (byte)3;
+            }
+        }
+        return states;
+    }
+
     public static string[] Parse(string text)
     {
         var terms = new List<string>();

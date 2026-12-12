@@ -83,6 +83,60 @@ public class LiveIndexTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void LastKnownStateCannotDeleteChildrenAheadOfTheirJournalBatch(bool compact, bool restart)
+    {
+        var live = new LiveVolumeIndex(Baseline(), new(1, 0));
+        // 第一次读日志只读到父目录属性变化。按 FRN 打开时磁盘已完成第二批里的移出和删除。
+        var resolver = new JournalChangeResolver(AppContext.BaseDirectory, id => id == 11
+            ? new(id, true, [new(5, @"C:\", "escaped")]) : new(id, false, []), null);
+        void Apply(long end, params JournalRecord[] records)
+        {
+            var from = live.Position!;
+            live.Apply(resolver.Resolve(new(from, new(1, end), records), from));
+            if (compact) live.CompactIfNeeded();
+        }
+        Apply(100, new JournalRecord(10, 5, 0, 0x8000, 16, "old"));
+        if (restart)
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, $"{Guid.NewGuid():N}.ntsnap");
+            try
+            {
+                ExitSnapshotStore.Save(path, [new(new("C", @"C:\", 1, ""), live.Position!, live.Layers)]);
+                var saved = Assert.Single(ExitSnapshotStore.Load(path));
+                live = new(Assert.Single(saved.Layers), saved.Position);
+            }
+            finally { System.IO.File.Delete(path); }
+        }
+        Apply(500, new(11, 10, 100, 0x1000, 16, "nested"), new(11, 5, 200, 0x2000, 16, "escaped"),
+            new(10, 5, 300, 0x200, 16, "old"));
+        Assert.Equal(new JournalPosition(1, 500), live.Position);
+        Assert.Equal(new[] { @"C:\escaped", "C:\\escaped\\报告\ud800.txt", @"C:\z.txt" },
+            Catalog(live).Search("", SortField.Path).Rows.Select(r => r.FullPath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeletingPathAnchorHidesItsRemainingChildren(bool directoryFlag)
+    {
+        var b = new IndexBuilder();
+        b.Add(@"C:\missing\", "gone.txt", 42, fileReference: 12, parentReference: 11);
+        b.Add(@"C:\missing\", "nested", isDirectory: true, fileReference: 13, parentReference: 11);
+        b.Add(@"C:\missing\nested\", "keep.txt", 1, fileReference: 14, parentReference: 13);
+        b.Add(@"C:\", "other", fileReference: 15, parentReference: 5);
+        var live = new LiveVolumeIndex(b.Build(), new(1, 0));
+        live.Apply(Tx(0, new IndexedFileState(11, directoryFlag, []),
+            new IndexedFileState(13, true, [new(5, @"C:\", "moved")])));
+        Assert.Equal(new[] { @"C:\moved", @"C:\moved\keep.txt", @"C:\other" },
+            Catalog(live).Search("", SortField.Path).Rows.Select(r => r.FullPath));
+        Assert.False(live.Apply(Tx(1, new IndexedFileState(11, true, []))));
+        Assert.False(live.Apply(Tx(2, new IndexedFileState(5, true, []))));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void MixedScanPathsFollowDirectoryRowsEvenWhenReplayIsUnchanged(bool precompute)

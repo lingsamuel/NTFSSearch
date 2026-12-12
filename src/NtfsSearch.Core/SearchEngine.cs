@@ -8,17 +8,14 @@ namespace NtfsSearch.Core;
 public sealed partial class SearchIndex
 {
     internal const int DirectMatchSortLimit = 16_384;
-    private const int MaxQueryTerms = 64;
-    private const int MaxQueryCharacters = 4096;
 
     public SearchResult Search(string text, SortField sort = SortField.Name, bool descending = false,
         bool matchPath = true, int offset = 0, int limit = 100, CancellationToken cancellationToken = default,
         SearchFilter? filter = null)
     {
-        ValidateRequest(text, sort, offset, limit, cancellationToken);
-        filter?.Validate();
         var timer = Stopwatch.StartNew();
-        using var query = Prepare(text, matchPath, cancellationToken, filter);
+        var search = new SearchQuery(text, matchPath, filter, sort, offset, limit, cancellationToken);
+        using var query = Prepare(search, cancellationToken);
         var rows = new List<SearchRow>(Math.Min(limit, Math.Min(Count, 1024)));
         if (query.TotalCount == Count && !HasOrderCorrections)
         {
@@ -49,46 +46,26 @@ public sealed partial class SearchIndex
 
     internal PreparedSearch Prepare(string text, bool matchPath, CancellationToken cancellationToken, SearchFilter? filter = null)
     {
-        ValidateRequest(text, SortField.Name, 0, 0, cancellationToken);
-        var terms = SearchQuery.Parse(text);
-        if (terms.Length > MaxQueryTerms) throw new SearchQueryLimitException(MaxQueryTerms, countsCharacters: false);
-        if (filter?.IsEmpty == true) filter = null;
+        return Prepare(new SearchQuery(text, matchPath, filter, SortField.Name, 0, 0, cancellationToken), cancellationToken);
+    }
+
+    internal PreparedSearch Prepare(SearchQuery search, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var filter = search.Filter;
+        var terms = search.Predicates;
         if (filter is { IncludeFiles: false, IncludeDirectories: false }) return new(this, null, 0);
         if (terms.Length == 0 && filter is null) return new(this, null, VisibleCount);
-        var extensions = filter?.CreateExtensionSet();
-        var states = new byte[terms.Length][];
-        var suffixes = new string[terms.Length];
-        for (int t = 0; t < terms.Length; t++)
-        {
-            states[t] = new byte[Directories.Length];
-            int slash = terms[t].LastIndexOf('\\');
-            var prefix = terms[t].AsSpan(0, slash + 1);
-            suffixes[t] = slash >= 0 ? terms[t][(slash + 1)..] : "";
-            for (int d = 0; d < Directories.Length; d++)
-            {
-                if ((d & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
-                if ((matchPath || slash >= 0) && Directories[d].Contains(terms[t], StringComparison.OrdinalIgnoreCase))
-                    states[t][d] = 1;
-                else if (slash >= 0)
-                    states[t][d] = Directories[d].AsSpan().EndsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                        ? (byte)2 : (byte)3;
-            }
-        }
-
-        var asciiTerms = terms.Select(AsciiQuery.Encode).ToArray();
-        var asciiSuffixes = suffixes.Select(AsciiQuery.Encode).ToArray();
+        var states = search.MatchDirectories(Directories, cancellationToken);
+        var extensions = search.Extensions;
         int words = (int)(((long)Count + 63) / 64);
         var bits = ArrayPool<ulong>.Shared.Rent(Math.Max(words, 1));
         long total = 0;
         byte[]? memo = null;
         try
         {
-            if (terms.Length > 0)
-            {
-                bool prefixPredicate = terms[0].Contains('\\');
-                if (!prefixPredicate || suffixes[0].Length != 0)
-                    memo = Names.TryRentWorkspace(prefixPredicate ? suffixes[0] : terms[0], prefixPredicate);
-            }
+            if (terms.Length > 0 && terms[0].Name.Length > 0)
+                memo = Names.TryRentWorkspace(terms[0].Name, terms[0].PrefixLength != 0);
             void Scan(int from, int to)
             {
                 Span<char> scratch = stackalloc char[255];
@@ -107,14 +84,13 @@ public sealed partial class SearchIndex
                         bool matches = true;
                         for (int t = 0; t < terms.Length; t++)
                         {
-                            byte state = states[t][record.Directory];
+                            byte state = states[t]?[record.Directory] ?? 0;
                             if (state == 1) continue;
                             if (state == 3) { matches = false; break; }
                             byte cached = t == 0 && memo is not null ? memo[record.NameId] : (byte)0;
                             if (cached != 0) { if (cached == 1) { matches = false; break; } continue; }
-                            bool found = state == 2
-                                ? Names.Matches(record.NameId, suffixes[t], asciiSuffixes[t], true, scratch)
-                                : Names.Matches(record.NameId, terms[t], asciiTerms[t], false, scratch);
+                            ref readonly var term = ref terms[t];
+                            bool found = Names.Matches(record.NameId, term.Name, term.Ascii, state == 2, scratch);
                             if (t == 0 && memo is not null) memo[record.NameId] = found ? (byte)2 : (byte)1;
                             if (!found) { matches = false; break; }
                         }
@@ -211,15 +187,5 @@ public sealed partial class SearchIndex
             }
             return false;
         }
-    }
-
-    internal static void ValidateRequest(string text, SortField sort, int offset, int limit, CancellationToken token)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ArgumentOutOfRangeException.ThrowIfNegative(limit);
-        if (!Enum.IsDefined(sort)) throw new ArgumentOutOfRangeException(nameof(sort));
-        if (text.Length > MaxQueryCharacters) throw new SearchQueryLimitException(MaxQueryCharacters, countsCharacters: true);
-        token.ThrowIfCancellationRequested();
     }
 }

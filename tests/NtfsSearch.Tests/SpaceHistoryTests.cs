@@ -69,6 +69,31 @@ public sealed class SpaceHistoryTests(Xunit.Abstractions.ITestOutputHelper outpu
     }
 
     [Fact]
+    public void DirectoryMovesIncludeEverySurvivingLinkAndCountConcurrentGrowthOnce()
+    {
+        var builder = new IndexBuilder(8, false, IndexMetadata.FileSize, precomputeSort: false);
+        builder.Add(@"C:\", "cache", isDirectory: true, fileReference: 10, parentReference: 5);
+        for (ulong i = 0; i < 6; i++)
+            builder.Add(Cache.Path, $"f{i}", 10, fileReference: 20 + i, parentReference: 10);
+        builder.Add(Cache.Path, "link", 10, fileReference: 20, parentReference: 10);
+        var live = new LiveVolumeIndex(builder.Build(), new(1, 0));
+        // 首次移动触发大范围排序换基线，反向移动时要按上次可见的路径结算。
+        foreach (var (from, to) in new[] { (Cache.Path, @"C:\moved\"), (@"C:\moved\", Cache.Path) })
+        {
+            var before = live.Layers;
+            var start = live.Position!;
+            live.SpaceChanges = new();
+            live.Apply(new LiveTransaction(start, new(1, start.NextUsn + 1),
+                [new(10, true, [new(5, @"C:\", to[3..^1])]), new(21, false, [new(10, to, "f1")], 11 + start.NextUsn)]));
+            var changes = live.SpaceChanges.Measure(before, live.Layers);
+            long moved = 70 + start.NextUsn;
+            Assert.Equal(new SpaceDelta(0, 0, 0, moved), changes[new(10, from)]);
+            Assert.Equal(new SpaceDelta(1, 0, moved, 0), changes[new(10, to)]);
+            Assert.False(live.SpaceChanges.Incomplete);
+        }
+    }
+
+    [Fact]
     public void SettingsAndMemoryUseRealCapacityAndSharedLimit()
     {
         var settings = DesktopSettings.Load(directory);
@@ -90,6 +115,45 @@ public sealed class SpaceHistoryTests(Xunit.Abstractions.ITestOutputHelper outpu
         var cache = Assert.Single(Read(history).Rows, row => row.Name == "cache");
         Assert.Equal(31, cache.Added);
         Assert.Equal(31, cache.Released);
+    }
+
+    [Fact]
+    public void EvictionWithinOneBatchRemainsPartialAfterSamplingAndArchiving()
+    {
+        var history = Start(new(LimitMiB: 1));
+        long from = Now;
+        var changes = Enumerable.Range(1, 20000)
+            .ToDictionary(i => new SpaceDirectory((ulong)i, $@"C:\temp\{i}\"), _ => new SpaceDelta(1, 0));
+        history.RecordBatch(Volume, changes);
+        for (int i = 0; i < 12; i++)
+        {
+            clock.Seconds(5);
+            history.Sample(Volume, 123);
+        }
+        var current = history.Query(Volume, @"C:\", "", from, Now);
+        Assert.InRange(Assert.Single(current.Rows).Added, 1, changes.Count - 1);
+        Assert.InRange(history.Status.UsedBytes, 1, 1 << 20);
+        Assert.False(Directory.Exists(directory));
+        history.Flush(exiting: true);
+        var restored = Start().Query(Volume, @"C:\", "", from, Now);
+        Assert.Equal(current.Rows, restored.Rows);
+        Assert.True(current.Partial);
+        Assert.True(restored.Partial);
+    }
+
+    [Fact]
+    public void HistorySeparatesCaseSensitiveDirectoriesEvenAfterDriveLetterChange()
+    {
+        var history = Start();
+        history.Record(Volume, new(10, @"C:\Cache\"), new(100, 0));
+        history.Record(Volume, new(11, @"C:\cache\"), new(25, 0));
+        history.Flush(exiting: true);
+        history.Record(Volume, new(12, @"D:\Cache\sub\"), new(3, 0));
+        var rows = history.Query(Volume, @"D:\", "", Now, Now + 1).Rows;
+        Assert.Equal(new[] { ("Cache", 103L), ("cache", 25L) }, rows.Select(row => (row.Name, row.Added)));
+        var nested = history.Query(Volume, @"D:\", @"d:\Cache\", Now, Now + 1).Rows;
+        Assert.Equal(100, Assert.Single(nested, row => row.Direct).Added);
+        Assert.Equal(3, Assert.Single(nested, row => row.Name == "sub").Added);
     }
 
     [Fact]

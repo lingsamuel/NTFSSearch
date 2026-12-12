@@ -12,12 +12,20 @@ internal readonly record struct SpaceDelta(long Added, long Released, long Moved
 internal sealed class SpaceChangeBatch
 {
     private readonly HashSet<ulong> files = [];
-    private readonly Dictionary<ulong, string> moved = [];
+    private readonly Dictionary<(SearchIndex Layer, int Slot), (string Path, long Bytes)> moved = [];
 
     internal bool Incomplete { get; private set; }
 
     internal void Touch(ulong file) => files.Add(file);
-    internal void MoveDirectory(ulong directory, string path) => moved[directory] = path;
+
+    // 借排序修正的遍历只累计仍可见的移动行。同一文件有单独更新时由首尾链接比较统一结算。
+    internal void MoveFile(SearchIndex layer, int id, string path)
+    {
+        if (files.Contains(layer.FileReferences![id])) return;
+        if (!layer.HasSize(id)) { Incomplete = true; return; }
+        var key = (layer, layer.Records[id].Directory);
+        moved[key] = (path, moved.GetValueOrDefault(key).Bytes + layer.Size(id));
+    }
 
     internal Dictionary<SpaceDirectory, SpaceDelta> Measure(IReadOnlyList<SearchIndex> before,
         IReadOnlyList<SearchIndex> after, CancellationToken token = default)
@@ -49,31 +57,13 @@ internal sealed class SpaceChangeBatch
                 Accumulate(newLinks[i].Parent, new(newLinks[i].Size ?? 0, 0));
         }
 
-        // 目录搬迁不产生后代文件的 USN。沿用索引刚解析出的新路径，只在路径实际变化时汇总未单独更新的行。
-        if (moved.Count != 0)
-            foreach (var layer in before)
-            {
-                if (ReferenceEquals(layer.Directories, after.FirstOrDefault(i => i.Records == layer.Records)?.Directories)) continue;
-                var totals = new long[layer.Directories.Length];
-                for (int i = 0; i < totals.Length; i++)
-                    if (!moved.ContainsKey(layer.DirectoryReferences![i])) totals[i] = -1;
-                for (int id = 0; id < layer.Count; id++)
-                {
-                    if ((id & 65535) == 0) token.ThrowIfCancellationRequested();
-                    ref readonly var row = ref layer.Records[id];
-                    if (totals[row.Directory] < 0 || row.IsDirectory || !layer.IsVisible(id)
-                        || files.Contains(layer.FileReferences![id])) continue;
-                    if (layer.HasSize(id)) totals[row.Directory] += layer.Size(id);
-                    else Incomplete = true;
-                }
-                for (int i = 0; i < totals.Length; i++)
-                {
-                    ulong directory = layer.DirectoryReferences![i];
-                    if (totals[i] <= 0 || !moved.TryGetValue(directory, out string? path) || path == layer.Directories[i]) continue;
-                    Accumulate(new(directory, layer.Directories[i]), new(0, 0, 0, totals[i]));
-                    Accumulate(new(directory, path), new(0, 0, totals[i]));
-                }
-            }
+        foreach (var ((layer, slot), (path, bytes)) in moved)
+        {
+            token.ThrowIfCancellationRequested();
+            ulong directory = layer.DirectoryReferences![slot];
+            Accumulate(new(directory, layer.Directories[slot]), new(0, 0, 0, bytes));
+            Accumulate(new(directory, path), new(0, 0, bytes));
+        }
         return changes;
 
         void Compare((SpaceDirectory Parent, long? Size) old, (SpaceDirectory Parent, long? Size) current)

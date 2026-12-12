@@ -1,7 +1,7 @@
 namespace NtfsSearch.Core;
 
 // 单卷单写者；发布出来的记录、名称、位图与目录表均不再修改。
-public sealed class LiveVolumeIndex
+public sealed partial class LiveVolumeIndex
 {
     internal readonly record struct DirectoryNode(ulong Parent, ReadOnlyMemory<char> Name, string? RootPath = null, bool Deleted = false)
     {
@@ -99,8 +99,8 @@ public sealed class LiveVolumeIndex
         {
             token.ThrowIfCancellationRequested();
             // 对象删除后按ID打开已无法取得属性，沿用目录图中的已知类型。
-            bool deletedDirectory = file.Links.Count == 0 && graph.TryGetValue(file.FileReference, out var existing)
-                && existing.RootPath is null;
+            bool deletedDirectory = file.Links.Count == 0 && !DirectoryPathResolver.IsRoot(file.FileReference)
+                && graph.ContainsKey(file.FileReference);
             if (!file.IsDirectory && !deletedDirectory) continue;
             var node = file.Links.Count == 0
                 ? DeletedDirectory
@@ -122,6 +122,8 @@ public sealed class LiveVolumeIndex
         }
         var resolved = new Dictionary<ulong, string?>();
         var next = new List<SearchIndex>();
+        Action<SearchIndex, int, string>? movedFile = changedDirectories.Count > 0 && SpaceChanges is { } batch
+            ? batch.MoveFile : null;
         foreach (var layer in layers)
         {
             token.ThrowIfCancellationRequested();
@@ -156,7 +158,8 @@ public sealed class LiveVolumeIndex
                         if (graph.Overrides.ContainsKey(reference)) graph = graph.SetItem(reference, DeletedDirectory);
                     }
             }
-            next.Add(ownsHidden || !ReferenceEquals(directories, layer.Directories) ? layer.WithView(hidden, directories, token) : layer);
+            next.Add(ownsHidden || !ReferenceEquals(directories, layer.Directories)
+                ? layer.WithView(hidden, directories, token, movedFile: movedFile) : layer);
         }
         var builder = new IndexBuilder(changedFiles.Sum(f => f.Links.Count), fixedSize: false, layers[0].Metadata, layers[0].PrecomputeSort);
         int added = 0;
@@ -190,6 +193,10 @@ public sealed class LiveVolumeIndex
 
     private bool MatchesCurrent(IndexedFileState file)
     {
+        // 缺失目录行的父路径锚点仍可能挂有可见子项。删除时必须先断开图中的父节点。
+        if (file.Links.Count == 0 && !DirectoryPathResolver.IsRoot(file.FileReference)
+            && DirectoryGraph.Overrides.TryGetValue(file.FileReference, out var anchor) && anchor.RootPath is not null)
+            return false;
         var links = new List<(SearchIndex Index, int Id)>();
         foreach (var layer in layers)
             foreach (int id in layer.FindFileRows(file.FileReference))
@@ -239,7 +246,6 @@ public sealed class LiveVolumeIndex
             {
                 if (ReferenceEquals(paths, layer.Directories)) paths = (string[])paths.Clone();
                 paths[d] = path;
-                SpaceChanges?.MoveDirectory(reference, path);
             }
         }
         return paths;
@@ -283,38 +289,6 @@ public sealed class LiveVolumeIndex
         DirectoryGraph = graph;
         Volatile.Write(ref layers, [compacted]);
         return true;
-    }
-
-    private static SearchIndex Merge(IReadOnlyList<SearchIndex> indexes, CancellationToken token)
-    {
-        var builder = new IndexBuilder(indexes.Sum(index => index.VisibleCount), fixedSize: true, indexes[0].Metadata, indexes[0].PrecomputeSort);
-        var directories = new Dictionary<(string Path, ulong Identity), int>();
-        Span<char> scratch = stackalloc char[255];
-        foreach (var index in indexes)
-        {
-            var mapped = new int[index.Directories.Length];
-            Array.Fill(mapped, -1);
-            for (int id = 0; id < index.Count; id++)
-            {
-                if ((id & 65535) == 0) token.ThrowIfCancellationRequested();
-                if (!index.IsVisible(id)) continue;
-                ref readonly var row = ref index.Records[id];
-                int directory = mapped[row.Directory];
-                if (directory < 0)
-                {
-                    var key = (index.Directories[row.Directory], index.DirectoryReferences![row.Directory]);
-                    if (!directories.TryGetValue(key, out directory))
-                    {
-                        directory = builder.AddDirectory(key.Item1, key.Item2);
-                        directories.Add(key, directory);
-                    }
-                    mapped[row.Directory] = directory;
-                }
-                builder.AddRecord(directory, index.Name(id, scratch), index.HasSize(id) ? index.Size(id) : null,
-                    index.HasModified(id) ? index.Modified(id) : null, row.IsDirectory, index.FileReferences![id], index.CreatedUtcTicks(id));
-            }
-        }
-        return builder.Build(token);
     }
 
     private static string Normalize(string path) => path.Replace('/', '\\').TrimEnd('\\') + "\\";

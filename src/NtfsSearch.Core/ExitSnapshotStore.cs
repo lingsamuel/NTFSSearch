@@ -22,7 +22,6 @@ public static class ExitSnapshotStore
     private const int MinimumVolumeBytes = 3 + sizeof(int) * 2 + sizeof(long) * 3;
     private const int MinimumRowBytes = 6;
     private const ulong RecordNumberMask = (1UL << 48) - 1;
-    private static readonly Comparer<ulong> ReferenceOrder = Comparer<ulong>.Create(SearchIndex.CompareReference);
 
     /// <summary>流式保存冻结视图，卷进度在对应数据全部写入临时文件时报告。</summary>
     public static void Save(string path, IReadOnlyList<ExitSnapshotVolume> volumes,
@@ -228,7 +227,7 @@ public static class ExitSnapshotStore
         bool storesFieldMask, CancellationToken token)
     {
         var volume = snapshot.Volume;
-        Span<byte> ascii = stackalloc byte[1024];
+        var ascii = new byte[1024];
         WriteText(writer, volume.Id, ascii);
         WriteText(writer, volume.Root, ascii);
         WriteText(writer, volume.Label, ascii);
@@ -245,33 +244,17 @@ public static class ExitSnapshotStore
         writer.Write(snapshot.Layers.Sum(layer => layer.VisibleCount));
 
         // 只为实际有可见子项的目录分配编号。各层同一父目录共享定义，行仅引用编号。
-        var directories = new Dictionary<(ulong Reference, string Path), int>();
-        var directoryIds = snapshot.Layers.Select(layer => new int[layer.Directories.Length]).ToArray();
-        Span<char> scratch = stackalloc char[255];
+        var scratch = new char[255];
         ulong recordNumber = 0;
-        foreach (var (layerId, row) in EnumerateRows(snapshot.Layers, token))
+        LiveVolumeIndex.MergeRows(snapshot.Layers, token, (layer, row, directory, first) =>
         {
-            var layer = snapshot.Layers[layerId];
             ref readonly var record = ref layer.Records[row];
-            ref int cached = ref directoryIds[layerId][record.Directory];
-            if (cached == 0)
+            writer.Write7BitEncodedInt(directory);
+            if (first)
             {
-                var directory = (layer.DirectoryReferences![record.Directory], layer.Directories[record.Directory]);
-                int id = directories.Count;
-                if (directories.TryAdd(directory, id))
-                {
-                    writer.Write7BitEncodedInt(id);
-                    writer.Write(directory.Item1);
-                    WriteText(writer, directory.Item2, ascii);
-                }
-                else
-                {
-                    id = directories[directory];
-                    writer.Write7BitEncodedInt(id);
-                }
-                cached = id + 1;
+                writer.Write(layer.DirectoryReferences![record.Directory]);
+                WriteText(writer, layer.Directories[record.Directory], ascii);
             }
-            else writer.Write7BitEncodedInt(cached - 1);
 
             // MFT 槽号已按升序归并，通常只需一个字节记录增量，高位代际单独存储。
             ulong reference = layer.FileReferences![row];
@@ -290,44 +273,7 @@ public static class ExitSnapshotStore
             if (modified) writer.Write(layer.Modified(row));
             if (created is long ticks) writer.Write(ticks);
             WriteText(writer, layer.Name(row, scratch), ascii);
-        }
-    }
-
-    private static IEnumerable<(int Layer, int Row)> EnumerateRows(IReadOnlyList<SearchIndex> layers, CancellationToken token)
-    {
-        if (layers.Count == 1)
-        {
-            var layer = layers[0];
-            for (int row = NextVisible(layer, 0, token); row < layer.Count; row = NextVisible(layer, row + 1, token))
-                yield return (0, row);
-            yield break;
-        }
-
-        // 归并各层已有的文件身份顺序，恢复时可直接建立查询排序，无需再重排全部文件身份。
-        var queue = new PriorityQueue<(int Layer, int Row), ulong>(layers.Count, ReferenceOrder);
-        for (int i = 0; i < layers.Count; i++) Enqueue(i, 0);
-        while (queue.TryDequeue(out var next, out _))
-        {
-            yield return next;
-            Enqueue(next.Layer, next.Row + 1);
-        }
-
-        void Enqueue(int layerId, int start)
-        {
-            var layer = layers[layerId];
-            int row = NextVisible(layer, start, token);
-            if (row < layer.Count) queue.Enqueue((layerId, row), layer.FileReferences![row]);
-        }
-    }
-
-    private static int NextVisible(SearchIndex layer, int row, CancellationToken token)
-    {
-        for (; row < layer.Count; row++)
-        {
-            if ((row & 16383) == 0) token.ThrowIfCancellationRequested();
-            if (layer.IsVisible(row)) break;
-        }
-        return row;
+        });
     }
 
     private static ExitSnapshotVolume? ReadVolume(Stream file, long end, CancellationToken token,

@@ -21,10 +21,11 @@ internal sealed class DirectoryAncestryFilter
             token.ThrowIfCancellationRequested();
             if (cached.TryGetValue(cursor, out affected)) break;
             if (changed.Contains(cursor)) { affected = true; break; }
-            if (!visiting.Add(cursor)) throw new InvalidDataException("目录身份图包含循环。");
-            chain.Add(cursor);
+            // 锚点没有可继续追溯的父边。大量独立路径无需为终点建访问链或挤出共享祖先。
             if (!graph.TryGetValue(cursor, out var node) || node.Deleted || node.RootPath is not null)
             { affected = false; break; }
+            if (!visiting.Add(cursor)) throw new InvalidDataException("目录身份图包含循环。");
+            chain.Add(cursor);
             cursor = node.Parent;
         }
         // 清空满缓存只影响命中率；整条祖先链仍采用本次已求得的同一结果。

@@ -6,6 +6,36 @@ namespace NtfsSearch.Tests;
 public class SearchTests
 {
     [Fact]
+    public void WordLimitIsIndependentOfReadyVolumes()
+    {
+        var catalog = new SearchCatalog();
+        string query = string.Join(' ', Enumerable.Range(1, 65));
+        var before = Assert.Throws<SearchQueryLimitException>(() => catalog.Search(query));
+        catalog.Publish("C", new IndexBuilder().Build());
+        var after = Assert.Throws<SearchQueryLimitException>(() => catalog.Search(query));
+        Assert.Equal(64, before.Limit);
+        Assert.Equal(before.Message, after.Message);
+    }
+
+    [Fact]
+    public void NameOnlyTermsSkipDirectoryTablesAndStillHonorExplicitPaths()
+    {
+        var builder = new IndexBuilder(20000, false, precomputeSort: false);
+        for (int i = 0; i < 20000; i++) builder.Add($@"C:\dir{i}\", "report.txt");
+        var catalog = new SearchCatalog();
+        catalog.Publish("C", builder.Build());
+        const string query = "report txt port rep";
+        catalog.Search(query, matchPath: false, limit: 0);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var result = catalog.Search(query, matchPath: false, limit: 0);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(20000, result.TotalCount);
+        Assert.Equal(1, catalog.Search(@"txt dir123\rep", matchPath: false).TotalCount);
+        Assert.Equal(0, catalog.Search("txt dir123", matchPath: false).TotalCount);
+        Assert.True(allocated < 20000, $"仅名称查询分配 {allocated:N0} 字节。");
+    }
+
+    [Fact]
     public void DesktopMetadataFollowsTheSelectedPathAcrossVolumesAndRefreshes()
     {
         const ulong reference = 0xF001000000000012;

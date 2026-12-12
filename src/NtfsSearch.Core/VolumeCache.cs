@@ -62,11 +62,19 @@ public sealed class VolumeCache
         AtomicJson.Write(ManifestPath(volume), manifest, keepBackup: true, token);
     }
 
-    private void Cleanup(NtfsVolume volume, VolumeManifest manifest)
+    private void Cleanup(NtfsVolume volume, VolumeManifest? manifest = null)
     {
-        var keep = new HashSet<string>(StringComparer.Ordinal) { manifest.SnapshotFile };
-        try { if (ReadManifest(volume, ManifestPath(volume) + ".bak") is { } old) keep.Add(old.SnapshotFile); }
-        catch (Exception e) when (e is InvalidDataException or IOException or JsonException) { }
+        // 查询可回退到上一代，回收必须确认两份清单各自引用的文件。暂时读不到时留待下次。
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            manifest ??= ReadManifest(volume, ManifestPath(volume));
+            if (manifest is null) return;
+            keep.Add(manifest.SnapshotFile);
+            if (ReadManifest(volume, ManifestPath(volume) + ".bak") is { } old) keep.Add(old.SnapshotFile);
+        }
+        catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException or JsonException)
+        { return; }
         foreach (string file in Directory.EnumerateFiles(DirectoryPath, Key(volume) + ".*.ntidx"))
         {
             if (keep.Contains(Path.GetFileName(file))) continue;
@@ -83,7 +91,7 @@ public sealed class VolumeCache
     public void CleanupRetired(NtfsVolume volume, CancellationToken token = default)
     {
         using var lease = AcquireLease(volume, exclusive: true, token);
-        if (CurrentManifest(volume) is { } current) Cleanup(volume, current);
+        Cleanup(volume);
     }
 
     public VolumeManifest? CurrentManifest(NtfsVolume volume)

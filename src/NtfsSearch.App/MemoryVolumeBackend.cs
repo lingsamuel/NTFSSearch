@@ -24,7 +24,7 @@ internal sealed partial class MemoryVolumeBackend(SearchCatalog catalog,
     private MemoryCollectorConnection? collector;
 
     internal event Action? StatusChanged;
-    internal event Action<DesktopText, bool>? Progress;
+    internal event Action<DesktopText>? Progress;
     internal event Action<SpaceActivityObservation, IReadOnlyCollection<ulong>>? FileActivity;
     internal volatile SpaceActivityObservation? AnalysisObservation;
 

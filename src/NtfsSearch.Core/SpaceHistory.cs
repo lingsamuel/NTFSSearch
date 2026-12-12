@@ -62,7 +62,7 @@ internal sealed partial class SpaceHistory(string? directory, TimeProvider clock
     private long lastWrite = clock.GetTimestamp();
     private string? archiveError;
     private bool failed;
-    private readonly Dictionary<string, long> continuation = [];
+    private readonly Dictionary<string, (long EndMs, bool Evicted)> continuation = [];
     private Dictionary<string, (string Text, int References)> paths = new(StringComparer.Ordinal);
     private long pathBytes;
     // 路径表的每个槽包含键、规范字符串引用、引用计数、链和桶号。相同路径跨时段仅计一次。
@@ -203,13 +203,22 @@ internal sealed partial class SpaceHistory(string? directory, TimeProvider clock
                 }
             }
         }
-        if (continuation.Remove(volume, out long end) && ms - end is >= 0 and <= 15000)
+        bool incomplete = false;
+        if (continuation.Remove(volume, out var previous))
         {
-            start = Math.Max(end, Midnight(now));
-            // 上一段已封存，补足午夜前的在线时长，不把新一天的增量算到昨天。
-            if (end < start) Append(volume, day.AddDays(-1), end, start);
+            // 同批变化共用时间戳。淘汰后重建的桶可能覆盖同一毫秒，只看时间范围会漏报缺口。
+            long end = previous.EndMs;
+            if (previous.Evicted) incomplete = ms == end - 1;
+            else if (ms - end is >= 0 and <= 15000)
+            {
+                start = Math.Max(end, Midnight(now));
+                // 上一段已封存，补足午夜前的在线时长，不把新一天的增量算到昨天。
+                if (end < start) Append(volume, day.AddDays(-1), end, start);
+            }
         }
-        return active[volume] = Append(volume, day, start, ms + 1);
+        var bucket = Append(volume, day, start, ms + 1);
+        bucket.Incomplete = incomplete;
+        return active[volume] = bucket;
     }
 
     private SpaceBucket Append(string volume, DateOnly day, long start, long end)
@@ -231,7 +240,13 @@ internal sealed partial class SpaceHistory(string? directory, TimeProvider clock
         while (Used > limit && buckets.First is { } first)
         {
             var old = first.Value;
-            if (active.GetValueOrDefault(old.Volume) == old) active.Remove(old.Volume);
+            if (active.GetValueOrDefault(old.Volume) == old)
+            {
+                active.Remove(old.Volume);
+                if (limit > 0) continuation[old.Volume] = (old.EndMs, true);
+            }
+            else if (continuation.TryGetValue(old.Volume, out var last) && last.EndMs == old.EndMs)
+                continuation[old.Volume] = (old.EndMs, true);
             Release(old);
             buckets.RemoveFirst();
         }
@@ -257,7 +272,7 @@ internal sealed partial class SpaceHistory(string? directory, TimeProvider clock
             if (active.GetValueOrDefault(current.Volume) == current)
             {
                 active.Remove(current.Volume);
-                continuation[current.Volume] = current.EndMs;
+                continuation[current.Volume] = (current.EndMs, false);
             }
             next.Value = merged;
             buckets.Remove(node);
@@ -284,7 +299,7 @@ internal sealed partial class SpaceHistory(string? directory, TimeProvider clock
                 options = settings;
                 if (!options.Enabled || !options.Archive || (!Due && (!exiting || failed))) return;
                 if (buckets.Count == 0) return;
-                foreach (var pair in active) continuation[pair.Key] = pair.Value.EndMs;
+                foreach (var pair in active) continuation[pair.Key] = (pair.Value.EndMs, false);
                 writing = pending = buckets.ToArray();
                 buckets.Clear();
                 active.Clear();

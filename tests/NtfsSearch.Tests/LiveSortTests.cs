@@ -6,6 +6,23 @@ namespace NtfsSearch.Tests;
 public sealed class LiveSortTests
 {
     [Fact]
+    public void CountOnlyDoesNotRequestColdSortTimeout()
+    {
+        var catalog = new SearchCatalog();
+        var index = CreateIndex(@"C:\");
+        catalog.Publish("C", index);
+        int cold = 0;
+        SearchResult Query(int limit) =>
+            catalog.SearchHttp("", SortField.Name, false, true, 0, limit, default, new(), () => cold++);
+        var count = Query(0);
+        Assert.Equal(index.Count, count.TotalCount);
+        Assert.Empty(count.Rows);
+        Assert.Equal(0, cold);
+        Assert.Single(Query(1).Rows);
+        Assert.True(cold > 0);
+    }
+
+    [Fact]
     public void ModeChangesKeepTheLastDesktopColumnAndReleaseOtherColumns()
     {
         var catalog = new SearchCatalog();

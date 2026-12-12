@@ -311,7 +311,7 @@ internal sealed partial class MemoryVolumeBackend
             if (!IsCurrent(volume, generation)) return;
             volume.Status = new(volume.Volume.Root, message);
         }
-        Progress?.Invoke(VolumeProgress(volume, message), false);
+        Progress?.Invoke(new("backend.index.volumeProgress", ("root", volume.Volume.Root), ("message", message)));
         StatusChanged?.Invoke();
     }
 
@@ -336,10 +336,7 @@ internal sealed partial class MemoryVolumeBackend
             volume.Revision = ++revision;
             volume.RetryAt = DateTime.UtcNow.AddSeconds(2);
         }
-        Progress?.Invoke(VolumeProgress(volume, message), true);
+        // 卷错误随本卷状态更新和恢复。全局错误另有生命周期，不能把同一故障再写入全局。
         StatusChanged?.Invoke();
     }
-
-    private static DesktopText VolumeProgress(VolumeState volume, DesktopText message)
-        => new("backend.index.volumeProgress", ("root", volume.Volume.Root), ("message", message));
 }

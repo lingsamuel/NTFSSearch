@@ -46,6 +46,40 @@ public class AutomaticVolumeTests
     }
 
     [Fact]
+    public async Task CancelledLoadCanRetryTheSameRevision()
+    {
+        using var stop = new CancellationTokenSource();
+        var backend = new FakeBackend { CancelFirstLoad = stop };
+        var catalog = new SearchCatalog();
+        var loader = new AutomaticVolumeLoader(backend, catalog, maxConcurrentLoads: 1);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loader.RefreshAsync(stop.Token));
+        await loader.RefreshAsync();
+        Assert.Equal(2, catalog.VolumeCount);
+        Assert.Equal(3, backend.Loads);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CleanupPreservesBothGenerationsWhileAManifestIsLocked(bool backup)
+    {
+        string root = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cache = new VolumeCache(root);
+            var volume = new NtfsVolume("id", @"C:\", 100, "");
+            cache.Publish(volume, Index(volume.Root, ("old", 1)));
+            var latest = cache.Publish(volume, Index(volume.Root, ("current", 2)));
+            using (File.Open(cache.ManifestPath(volume) + (backup ? ".bak" : ""), FileMode.Open, FileAccess.Read, FileShare.None))
+                cache.CleanupRetired(volume);
+            Assert.Equal("current", Assert.Single(cache.Load(volume)!.Index.Search("").Rows).Name);
+            File.Delete(Path.Combine(root, latest.SnapshotFile));
+            Assert.Equal("old", Assert.Single(cache.Load(volume)!.Index.Search("").Rows).Name);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public async Task OneDamagedVolumeDoesNotHideOtherDisksOrLoopLoading()
     {
         var backend = new FakeBackend { DamageFirst = true };
@@ -93,6 +127,7 @@ public class AutomaticVolumeTests
     {
         public NtfsVolume[] Volumes = [new("one", @"C:\", 100, ""), new("two", @"D:\", 100, "")];
         public bool DamageFirst;
+        public CancellationTokenSource? CancelFirstLoad;
         public bool NeedsRestart;
         public bool CollectorNeedsRestart => NeedsRestart;
         public int Starts, Loads, Rebuilds;
@@ -102,7 +137,8 @@ public class AutomaticVolumeTests
         public Task EnsureCollectorAsync(CancellationToken token) { Interlocked.Increment(ref Starts); NeedsRestart = false; return Task.CompletedTask; }
         public Task<CachedVolume?> LoadAsync(NtfsVolume volume, CancellationToken token)
         {
-            Interlocked.Increment(ref Loads);
+            if (Interlocked.Increment(ref Loads) == 1) CancelFirstLoad?.Cancel();
+            token.ThrowIfCancellationRequested();
             if (DamageFirst && volume.Id == "one") throw new InvalidDataException("损坏的缓存");
             return Task.FromResult<CachedVolume?>(new(Index(volume.Root, ("real.txt", 1)), false));
         }

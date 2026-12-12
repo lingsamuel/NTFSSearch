@@ -6,6 +6,52 @@ namespace NtfsSearch.Tests;
 public class IndexMemoryTests
 {
     [Fact]
+    public void MeasuringOneMoveDoesNotAllocateTotalsForUnrelatedDirectories()
+    {
+        var original = DirectoryBaseline(20000);
+        var live = new LiveVolumeIndex(original, new(1, 0)) { SpaceChanges = new() };
+        var before = live.Layers;
+        live.Apply(new LiveTransaction(new(1, 0), new(1, 1), [new(100, true, [new(5, @"C:\", "changed")])]));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var changes = live.SpaceChanges.Measure(before, live.Layers);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Empty(changes);
+        Assert.True(live.SpaceChanges.Incomplete);
+        Assert.True(allocated < 64 * 1024, $"仅移动一个未知大小的文件，结算分配 {allocated:N0} 字节。");
+    }
+
+    [Fact]
+    public void InterleavedLayersDoNotNeedAnExtraFullPermutationToCompact()
+    {
+        const int count = 65536;
+        long Measure(bool interleaved)
+        {
+            var builder = new IndexBuilder(count, true, IndexMetadata.FileSize, precomputeSort: false);
+            for (int id = 0; id < count; id++)
+                builder.Add(@"C:\", $"item-{id}", id, fileReference: (ulong)id + 10, parentReference: 5);
+            var live = new LiveVolumeIndex(builder.Build(), new(1, 0));
+            var updates = Enumerable.Range(0, count / 2).Select(i => interleaved ? i * 2 : count / 2 + i)
+                .Select(id => new IndexedFileState((ulong)id + 10, false, [new(5, @"C:\", $"item-{id}")], id + 1)).ToArray();
+            live.Apply(new LiveTransaction(new(1, 0), new(1, 1), updates));
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            bool compacted = live.CompactIfNeeded();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.True(compacted);
+            var index = Assert.Single(live.Layers);
+            Assert.Equal(count, index.VisibleCount);
+            for (int id = 0; id < count; id += 127)
+            {
+                Assert.Equal((ulong)id + 10, index.FileReferences![id]);
+                Assert.Equal(id + ((interleaved ? id % 2 == 0 : id >= count / 2) ? 1 : 0), index.Size(id));
+            }
+            return allocated;
+        }
+        long contiguous = Measure(false), interleaved = Measure(true);
+        Assert.True(interleaved - contiguous < count * sizeof(int) / 2,
+            $"连续层分配 {contiguous:N0}，交错层分配 {interleaved:N0}。");
+    }
+
+    [Fact]
     public void SmallBuilderDoesNotAllocateFullNameChunk()
     {
         var warmup = new IndexBuilder(1); warmup.Add(@"C:\", "warmup"); warmup.Build();

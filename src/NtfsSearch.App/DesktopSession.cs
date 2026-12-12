@@ -531,7 +531,7 @@ internal sealed partial class DesktopSession
 
     private void PublishResult(SearchResult result, SearchOptions page, bool userInitiated)
     {
-        string[] terms = SearchQuery.Parse(page.Text);
+        string[] terms = result.DesktopTerms;
         displayedPage = page;
         displayedResult = result;
         displayedDirectorySizes = result.DirectoryRows?.Select(source => ReadDirectorySize(source,
