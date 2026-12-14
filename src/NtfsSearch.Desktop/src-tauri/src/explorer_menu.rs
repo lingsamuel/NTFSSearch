@@ -3,6 +3,7 @@ use crate::{
     shell_files::{verified_paths, ItemIdList, OleApartment},
 };
 use std::{
+    collections::HashSet,
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
@@ -37,7 +38,8 @@ use windows::{
 
 const FIRST_ID: u32 = 1;
 const LAST_ID: u32 = 0x7fff;
-type Commands = Vec<(u32, String)>;
+type Commands = Vec<(u32, String, String)>;
+type Icons = Vec<(u32, String)>;
 
 /// 菜单和命令偏移量只在创建它们的 STA 及本次选区内有效。
 enum Request {
@@ -45,11 +47,12 @@ enum Request {
         id: u32,
         hwnd: isize,
         keys: Vec<String>,
+        disabled: HashSet<String>,
         reply: Sender<Commands>,
     },
     Icons {
         id: u32,
-        reply: Sender<Commands>,
+        reply: Sender<Icons>,
     },
     Finish {
         id: u32,
@@ -89,6 +92,7 @@ pub(crate) async fn explorer_commands(
     window: WebviewWindow,
     id: u32,
     keys: Vec<String>,
+    disabled: HashSet<String>,
 ) -> Result<Commands, String> {
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     let (reply, mut result) = channel(1);
@@ -97,6 +101,7 @@ pub(crate) async fn explorer_commands(
         id,
         hwnd,
         keys,
+        disabled,
         reply,
     })?;
     Ok(result.recv().await.unwrap_or_default())
@@ -104,7 +109,7 @@ pub(crate) async fn explorer_commands(
 
 /// 文字返回后再读取图标。只把本次选区可见命令的像素传给前端。
 #[tauri::command]
-pub(crate) async fn explorer_menu_icons(id: u32) -> Result<Commands, String> {
+pub(crate) async fn explorer_menu_icons(id: u32) -> Result<Icons, String> {
     let (reply, mut result) = channel(1);
     dispatch(Request::Icons { id, reply })?;
     Ok(result.recv().await.unwrap_or_default())
@@ -133,6 +138,7 @@ fn run(receiver: mpsc::Receiver<Request>, wake: &OwnedHandle) {
                 id,
                 hwnd,
                 keys,
+                disabled,
                 reply,
             } => {
                 // 快速连续右击时跳过排队的过期选区，避免逐个加载扩展。
@@ -147,11 +153,11 @@ fn run(receiver: mpsc::Receiver<Request>, wake: &OwnedHandle) {
                 else {
                     continue;
                 };
-                let commands = direct_commands(*menu, &context);
+                let commands = direct_commands(*menu, &context, &disabled);
                 if commands.is_empty() || CURRENT.load(Ordering::Acquire) != id {
                     continue;
                 }
-                let ids: Vec<_> = commands.iter().map(|(offset, _)| *offset).collect();
+                let ids: Vec<_> = commands.iter().map(|(offset, ..)| *offset).collect();
                 if reply.try_send(commands).is_ok() {
                     active = Some((id, hwnd, keys, context, menu, ids));
                 }
@@ -260,10 +266,13 @@ pub(crate) fn invoke_command(context: &IContextMenu, hwnd: HWND, verb: PCSTR) ->
     }
 }
 
-fn direct_commands(menu: HMENU, context: &IContextMenu) -> Commands {
+fn direct_commands(menu: HMENU, context: &IContextMenu, disabled: &HashSet<String>) -> Commands {
     (0..unsafe { GetMenuItemCount(Some(menu)) })
         .filter_map(|index| read_command(menu, index as u32))
-        .filter(|(offset, _)| !hidden_command(context, *offset))
+        .filter_map(|(offset, label)| {
+            let key = command_key(&command_verb(context, offset), &label)?;
+            (!disabled.contains(&key)).then_some((offset, label, key))
+        })
         .collect()
 }
 
@@ -315,7 +324,7 @@ fn read_command(menu: HMENU, index: u32) -> Option<(u32, String)> {
     (!label.is_empty()).then(|| (item.wID - FIRST_ID, label.to_owned()))
 }
 
-fn hidden_command(context: &IContextMenu, offset: u32) -> bool {
+fn command_verb(context: &IContextMenu, offset: u32) -> String {
     let mut buffer = [0u16; 256];
     // 扩展可以只支持编号调用。缺少规范动词时仍保留可直接执行的命令。
     if unsafe {
@@ -329,20 +338,46 @@ fn hidden_command(context: &IContextMenu, offset: u32) -> bool {
     }
     .is_err()
     {
-        return false;
+        return String::new();
     }
     let length = buffer
         .iter()
         .position(|&unit| unit == 0)
         .unwrap_or(buffer.len());
-    hidden_verb(&String::from_utf16_lossy(&buffer[..length]))
+    String::from_utf16_lossy(&buffer[..length])
 }
 
-// 只过滤常驻操作及明确不展示的系统命令，不依赖本地化标题或命令在菜单中的位置。
-fn hidden_verb(verb: &str) -> bool {
+// 编号随选区变化，只用来执行本次命令。没有规范名的扩展按完整标题识别，避免与同名动词混淆。
+fn command_key(verb: &str, label: &str) -> Option<String> {
+    if verb.is_empty() {
+        // Windows 字体安装等处理程序仅提供标题。只有缺少动词时才比对完整的系统菜单文字。
+        if matches!(
+            label.to_ascii_lowercase().as_str(),
+            "安装"
+                | "为所有用户安装"
+                | "install"
+                | "install for all users"
+                | "编辑"
+                | "预览"
+                | "打印"
+                | "设置为桌面背景"
+                | "edit"
+                | "preview"
+                | "print"
+                | "set as desktop background"
+        ) {
+            return None;
+        }
+        return Some(format!("title:{label}"));
+    }
     let verb = verb.to_ascii_lowercase();
+    (!hidden_verb(&verb)).then(|| format!("verb:{verb}"))
+}
+
+// opencontaining 定位快捷方式指向的目标，runas 用于管理员启动，保留这两项供用户单独设置。
+fn hidden_verb(verb: &str) -> bool {
     matches!(
-        verb.strip_prefix("windows.").unwrap_or(&verb),
+        verb.strip_prefix("windows.").unwrap_or(verb),
         "open"
             | "openas"
             | "openwith"
@@ -365,6 +400,49 @@ fn hidden_verb(verb: &str) -> bool {
             | "modernshare"
             | "modernshareflyout"
             | "share"
+            | "edit"
+            | "preview"
+            | "print"
+            | "printto"
+            | "setdesktopwallpaper"
+            | "rotate90"
+            | "rotate270"
+            | "runasuser"
+            | "troubleshoot"
+            | "powershell.run"
+            | "powershell"
+            | "cmd"
+            | "explore"
+            | "find"
+            | "openfilelocation"
+            | "opensearch.openfilelocation"
+            | "opennew"
+            | "opennewtab"
+            | "opennewwindow"
+            | "opennewprocess"
+            | "play"
+            | "playall"
+            | "playmusic"
+            | "enqueue"
+            | "slideshow"
+            | "extract"
+            | "compressedfile.extract"
+            | "compressedfolder.extract"
+            | "compresseditem.extract"
+            | "zip"
+            | "mount"
+            | "burn"
+            | "discimage.burn"
+            | "install"
+            | "installallusers"
+            | "repair"
+            | "uninstall"
+            | "taskbarpin"
+            | "taskbarunpin"
+            | "removeproperties"
+            | "includeinlibrary"
+            | "sendto"
+            | "addtofavorites"
             // “询问 Copilot”在经典菜单中以 GUID 作为规范命令名。
             | "{db6bacb1-fc31-4b28-9c53-7240a4f98404}"
     )
@@ -396,21 +474,52 @@ mod tests {
             "link",
             "Windows.ModernShare",
             "Windows.CopyAsPath",
+            "Edit",
+            "preview",
+            "Windows.print",
+            "setdesktopwallpaper",
+            "Troubleshoot",
+            "Windows.PowerShell.Run",
+            "Windows.OpenSearch.openfilelocation",
+            "Enqueue",
+            "play",
+            "extract",
+            "install",
+            "Repair",
+            "Uninstall",
             "{DB6BACB1-FC31-4B28-9C53-7240A4F98404}",
         ] {
-            assert!(hidden_verb(name), "{name}");
+            assert_eq!(command_key(name, "示例"), None, "{name}");
         }
         for name in [
             "",
             "git_shell",
             "VSCode",
-            "edit",
+            "runas",
+            "opencontaining",
+            "Windows.Shortcut.opencontaining",
+            "EditWithApp",
             "ShareWithApp",
             "CreateLinkInApp",
             "{DB6BACB1-FC31-4B28-9C53-7240A4F98405}",
         ] {
-            assert!(!hidden_verb(name), "{name}");
+            assert!(command_key(name, "示例").is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn preference_keys_use_verbs_before_exact_titles() {
+        assert_eq!(
+            command_key("VSCode", "通过 Code 打开"),
+            command_key("vscode", "Open with Code")
+        );
+        assert_ne!(command_key("VSCode", "Code"), command_key("", "VSCode"));
+        assert_ne!(command_key("", "Code"), command_key("", "Code (Auto)"));
+        assert_eq!(command_key("", "为所有用户安装"), None);
+        assert_eq!(
+            command_key("third.party", "安装").as_deref(),
+            Some("verb:third.party")
+        );
     }
 
     #[test]

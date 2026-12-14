@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { defaultGrowthSettings, defaultSpaceVolumeSettings, type SettingsRequest, type SettingsStatus, type SettingsTab } from './desktop'
+import { computed, ref, watch } from 'vue'
+import { type SettingsChange, type SettingsRequest, type SettingsStatus, type SettingsTab } from './desktop'
 import { availableLanguages, t } from './localization'
 
 const props = defineProps<{
@@ -22,82 +22,47 @@ const settingsTabs = [
 const tabs = computed(() => props.status?.searchServiceAvailable ? settingsTabs : settingsTabs.slice(0, -1))
 
 const back = ref<HTMLButtonElement>()
-const language = ref('auto')
-const showDefaultApp = ref(true)
-const showExplorerCommands = ref(true)
-const showMenuIcons = ref(true)
-const enabled = ref(false)
-const port = ref<number | string>('')
-const portInput = ref<HTMLInputElement>()
-const searchDirectorySizes = ref(true)
-const saveExitIndex = ref(true)
+const menuOptions = [
+  { key: 'showDefaultApp', name: 'show-default-app' },
+  { key: 'showExplorerCommands', name: 'show-explorer-commands' },
+  { key: 'showMenuIcons', name: 'show-menu-icons' },
+] as const
 const indexMetadataOptions = [
   { key: 'indexCreationTime', name: 'index-creation-time', label: 'settings.indexCreationTime' },
   { key: 'indexModifiedTime', name: 'index-modified-time', label: 'settings.indexModifiedTime' },
   { key: 'indexFileSize', name: 'index-file-size', label: 'settings.indexFileSize' },
 ] as const
-const defaultIndexSettings = { precomputeSort: true, indexCreationTime: false, indexModifiedTime: true, indexFileSize: true }
-const indexSettings = reactive({ ...defaultIndexSettings })
-const spaceVolumeSettings = reactive({ ...defaultSpaceVolumeSettings })
-const spaceVolumeOptions = ['showSpaceVolumeCapacity', 'spaceVolumeShowFree', 'spaceVolumeCapacityBar'] as const
-const growth = reactive({ ...defaultGrowthSettings })
 const recordingFields = ['perVolumeMiB', 'limitMiB', 'bucketMinutes', 'sampleMinutes'] as const
 const archiveFields = ['writeMinutes', 'days', 'diskMiB'] as const
-const growthFields = [...recordingFields, ...archiveFields] as const
-const growthError = ref<typeof growthFields[number]>()
-const capacityDisplay = computed({
-  get: () => spaceVolumeSettings.spaceVolumeShowFree ? 'free' : 'used',
-  set: value => { spaceVolumeSettings.spaceVolumeShowFree = value === 'free' },
-})
-const portError = ref(false)
-const copyFeedback = ref('')
-let saved: SettingsStatus | undefined
-const busy = computed(() => props.pending || props.status?.busy)
+type NumberField = 'port' | typeof recordingFields[number] | typeof archiveFields[number]
+const editing = ref<{ key: NumberField; value: string }>()
+const invalid = ref<NumberField>()
+const copyFeedback = ref<{ value: string; message: string }>()
+const commands = computed(() => Object.entries(props.status?.explorerCommands ?? {})
+  .sort(([, a], [, b]) => a.label.localeCompare(b.label)))
+const busy = computed(() => props.pending || !props.status)
 const serviceState = computed(() => {
   if (!props.connected) return t('settings.serviceUnavailable')
-  if (busy.value) return t(props.status ? 'settings.serviceBusy' : 'settings.serviceReading')
-  if (!props.status) return t('settings.serviceUnavailable')
+  if (!props.status) return t('settings.serviceReading')
+  if (props.pending) return t('settings.serviceBusy')
   if (props.status.running) return t('settings.serviceRunning')
   return t(props.status.enabled ? 'settings.serviceStopped' : 'settings.serviceDisabled')
 })
-const error = computed(() => portError.value ? t('settings.portError')
-  : growthError.value ? t('backend.history.invalidSettings')
+const error = computed(() => invalid.value === 'port' ? t('settings.portError')
+  : invalid.value ? t('backend.history.invalidSettings')
   : props.error || (!busy.value && props.status?.error) || '')
+const mcp = computed(() => props.connected && props.status?.running && props.status.address
+  ? `${props.status.address}/mcp` : '')
 const curl = computed(() => props.status?.address
   ? String.raw`curl -sS --json '{"text":"C:\\Windows\\explorer.exe","limit":1}' ${props.status.address}/v1/search`
   : '')
 
-// 只同步实际配置有变化的字段，重启服务或保存失败时保留表单草稿。
-watch(() => props.status, status => {
-  if (!status || status.busy) return
-  if (!saved || status.language !== saved.language) language.value = status.language
-  if (!saved || status.showDefaultApp !== saved.showDefaultApp) showDefaultApp.value = status.showDefaultApp
-  if (!saved || status.showExplorerCommands !== saved.showExplorerCommands) showExplorerCommands.value = status.showExplorerCommands
-  if (!saved || status.showMenuIcons !== saved.showMenuIcons) showMenuIcons.value = status.showMenuIcons
-  if (!saved || status.enabled !== saved.enabled) enabled.value = status.enabled
-  if (!saved || status.port !== saved.port) port.value = status.port
-  if (!saved || status.searchDirectorySizes !== saved.searchDirectorySizes)
-    searchDirectorySizes.value = status.searchDirectorySizes
-  if (!saved || status.skipExitIndexSave !== saved.skipExitIndexSave)
-    saveExitIndex.value = !status.skipExitIndexSave
-  if (!saved || status.precomputeSort !== saved.precomputeSort)
-    indexSettings.precomputeSort = status.precomputeSort ?? defaultIndexSettings.precomputeSort
-  for (const { key } of indexMetadataOptions) {
-    if (!saved || status[key] !== saved[key]) indexSettings[key] = status[key] ?? defaultIndexSettings[key]
-  }
-  for (const key of spaceVolumeOptions) {
-    if (!saved || status[key] !== saved[key]) spaceVolumeSettings[key] = status[key] ?? defaultSpaceVolumeSettings[key]
-  }
-  for (const key of ['enabled', 'archive'] as const) {
-    if (!saved || status.growth[key] !== saved.growth[key]) growth[key] = status.growth[key]
-  }
-  for (const key of growthFields) {
-    if (!saved || status.growth[key] !== saved.growth[key]) growth[key] = status.growth[key]
-  }
-  saved = status
-}, { immediate: true })
-watch(curl, () => { copyFeedback.value = '' })
-watch(tab, () => { if (settingsScroll.value) settingsScroll.value.scrollTop = 0 })
+watch([curl, mcp], () => { copyFeedback.value = undefined })
+watch(tab, () => {
+  commitNumber()
+  invalid.value = undefined
+  if (settingsScroll.value) settingsScroll.value.scrollTop = 0
+})
 watch(tabs, available => {
   if (!available.some(item => item.id === tab.value)) tab.value = 'general'
 })
@@ -118,41 +83,47 @@ function navigateTabs(event: KeyboardEvent) {
   buttons[next].focus()
 }
 
-function save() {
-  growthError.value = undefined
-  const value = Number(port.value)
-  if (props.status?.searchServiceAvailable && (!Number.isInteger(value) || value < 1 || value > 65535)) {
-    portError.value = true
-    tab.value = 'service'
-    void nextTick(() => portInput.value?.focus())
-    return
-  }
-  portError.value = false
-  const invalid = growthFields.find(key => !Number.isInteger(growth[key]) || growth[key] < 1 || growth[key] > 2147483647)
-  if (invalid) {
-    growthError.value = invalid
-    tab.value = 'space'
-    void nextTick(() => settingsScroll.value?.querySelector<HTMLInputElement>(`[name=growth-${invalid}]`)?.focus())
-    return
-  }
-  const service = props.status?.searchServiceAvailable ? { enabled: enabled.value, port: value } : {}
-  emit('request', { type: 'applySettings', ...service, language: language.value,
-    showDefaultApp: showDefaultApp.value, showExplorerCommands: showExplorerCommands.value, showMenuIcons: showMenuIcons.value,
-    searchDirectorySizes: searchDirectorySizes.value, skipExitIndexSave: !saveExitIndex.value,
-    ...indexSettings, ...spaceVolumeSettings, growth: { ...growth } })
+function apply(changes: SettingsChange) {
+  emit('request', { type: 'applySettings', ...changes })
 }
 
-function restart() {
-  portError.value = false
-  emit('request', { type: 'restartSearchService' })
+function checked(event: Event) {
+  return (event.target as HTMLInputElement).checked
 }
 
-async function copy() {
+function inputValue(event: Event) {
+  return (event.target as HTMLInputElement | HTMLSelectElement).value
+}
+
+function editNumber(key: NumberField, event: Event) {
+  invalid.value = undefined
+  editing.value = { key, value: inputValue(event) }
+}
+
+// 数字可能只输入了一半，回车、失焦或离开设置时才提交，避免逐位重启监听。
+function commitNumber() {
+  const status = props.status
+  if (!editing.value || !status) return
+  const { key, value } = editing.value
+  editing.value = undefined
+  const number = Number(value)
+  if (!Number.isInteger(number) || number < 1 || number > (key === 'port' ? 65535 : 2147483647)) {
+    invalid.value = key
+    return
+  }
+  if (key === 'port') {
+    if (number !== status.port) apply({ port: number })
+  } else if (number !== status.growth[key]) {
+    apply({ growth: { [key]: number } })
+  }
+}
+
+async function copy(value: string, success: string) {
   try {
-    await navigator.clipboard.writeText(curl.value)
-    copyFeedback.value = 'settings.exampleCopied'
+    await navigator.clipboard.writeText(value)
+    copyFeedback.value = { value, message: success }
   } catch {
-    copyFeedback.value = 'settings.exampleCopyFailed'
+    copyFeedback.value = { value, message: 'settings.copyFailed' }
   }
 }
 
@@ -160,7 +131,7 @@ function focusBack() {
   back.value?.focus()
 }
 
-defineExpose({ focusBack })
+defineExpose({ focusBack, commitNumber })
 </script>
 
 <template>
@@ -175,48 +146,52 @@ defineExpose({ focusBack })
         :tabindex="tab === item.id ? 0 : -1" @click="tab = item.id">{{ t(item.label) }}</button>
     </div>
     <div ref="settingsScroll" class="settings-scroll">
-      <form id="desktop-settings" class="settings-content" novalidate @submit.prevent="save">
-        <fieldset :disabled="!connected || !status || busy">
+      <div class="settings-content" :aria-busy="busy">
+        <fieldset v-if="status" :disabled="!connected">
           <section v-show="tab === 'general'" id="settings-panel-general" role="tabpanel" aria-labelledby="general-settings-title">
             <label class="settings-select">
               {{ t('settings.language') }}
-              <select v-model="language" name="language">
+              <select :value="status.language" @change="apply({ language: inputValue($event) })" name="language">
                 <option value="auto">{{ t('settings.followSystem') }}</option>
                 <option v-for="option in availableLanguages" :key="option.code" :value="option.code" :lang="option.code">{{ option.name }}</option>
               </select>
             </label>
-            <label class="settings-toggle">
-              <input v-model="showDefaultApp" name="show-default-app" type="checkbox">{{ t('settings.showDefaultApp') }}
+            <label v-for="option in menuOptions" :key="option.key" class="settings-toggle">
+              <input :name="option.name" type="checkbox" :checked="status[option.key]"
+                @change="apply({ [option.key]: checked($event) })">{{ t('settings.' + option.key) }}
             </label>
-            <label class="settings-toggle">
-              <input v-model="showExplorerCommands" name="show-explorer-commands" type="checkbox">{{ t('settings.showExplorerCommands') }}
-            </label>
-            <label class="settings-toggle">
-              <input v-model="showMenuIcons" name="show-menu-icons" type="checkbox">{{ t('settings.showMenuIcons') }}
-            </label>
+            <section class="settings-commands" aria-labelledby="shell-commands-title">
+              <h3 id="shell-commands-title">{{ t('settings.shellCommands') }}</h3>
+              <p class="settings-note">{{ t(commands.length ? 'settings.shellCommandsNote' : 'settings.shellCommandsEmpty') }}</p>
+              <label v-for="[key, command] in commands" :key="key" class="settings-toggle">
+                <input type="checkbox" name="shell-command" :value="key" :checked="command.enabled"
+                  @change="apply({ explorerCommands: { [key]: { ...command, enabled: checked($event) } } })">
+                <span>{{ command.label }}</span>
+              </label>
+            </section>
           </section>
           <section v-show="tab === 'search'" id="settings-panel-search" role="tabpanel" aria-labelledby="search-settings-title">
             <label class="settings-toggle">
-              <input v-model="searchDirectorySizes" name="search-directory-sizes" type="checkbox"
-                :disabled="!indexSettings.indexFileSize"
-                :aria-describedby="!indexSettings.indexFileSize ? 'folder-size-note' : undefined">{{ t('settings.searchDirectorySizes') }}
+              <input :checked="status.searchDirectorySizes" @change="apply({ searchDirectorySizes: checked($event) })" name="search-directory-sizes" type="checkbox"
+                :disabled="!status.indexFileSize"
+                :aria-describedby="!status.indexFileSize ? 'folder-size-note' : undefined">{{ t('settings.searchDirectorySizes') }}
             </label>
-            <p v-if="!indexSettings.indexFileSize" id="folder-size-note" class="settings-note">
+            <p v-if="!status.indexFileSize" id="folder-size-note" class="settings-note">
               {{ t('settings.folderSizeRequiresIndex') }}
             </p>
           </section>
           <section v-show="tab === 'index'" id="settings-panel-index" role="tabpanel" aria-labelledby="index-settings-title">
             <label class="settings-toggle">
-              <input v-model="saveExitIndex" name="save-exit-index" type="checkbox">{{ t('settings.saveExitIndex') }}
+              <input :checked="!status.skipExitIndexSave" @change="apply({ skipExitIndexSave: !checked($event) })" name="save-exit-index" type="checkbox">{{ t('settings.saveExitIndex') }}
             </label>
             <label class="settings-toggle">
-              <input v-model="indexSettings.precomputeSort" name="precompute-sort" type="checkbox"
+              <input :checked="status.precomputeSort" @change="apply({ precomputeSort: checked($event) })" name="precompute-sort" type="checkbox"
                 aria-describedby="precompute-sort-note">{{ t('settings.precomputeSort') }}
             </label>
             <p id="precompute-sort-note" class="settings-note">{{ t('settings.precomputeSortNote') }}</p>
             <p class="settings-note index-settings-note">{{ t('settings.indexRestartNote') }}</p>
             <label v-for="option in indexMetadataOptions" :key="option.key" class="settings-toggle">
-              <input v-model="indexSettings[option.key]" :name="option.name" type="checkbox"
+              <input :checked="status[option.key]" @change="apply({ [option.key]: checked($event) })" :name="option.name" type="checkbox"
                 :aria-describedby="option.key === 'indexFileSize' ? 'index-file-size-note' : undefined">{{ t(option.label) }}
             </label>
             <p id="index-file-size-note" class="settings-note">
@@ -225,70 +200,79 @@ defineExpose({ focusBack })
           </section>
           <section v-show="tab === 'space'" id="settings-panel-space" role="tabpanel" aria-labelledby="space-settings-title">
             <label class="settings-toggle">
-              <input v-model="spaceVolumeSettings.showSpaceVolumeCapacity" name="show-space-volume-capacity" type="checkbox">{{ t('settings.showVolumeCapacity') }}
+              <input :checked="status.showSpaceVolumeCapacity" @change="apply({ showSpaceVolumeCapacity: checked($event) })" name="show-space-volume-capacity" type="checkbox">{{ t('settings.showVolumeCapacity') }}
             </label>
             <label class="settings-select settings-capacity-display">
               {{ t('settings.capacityDisplay') }}
-              <select v-model="capacityDisplay" name="space-volume-display" :disabled="!spaceVolumeSettings.showSpaceVolumeCapacity">
+              <select :value="status.spaceVolumeShowFree ? 'free' : 'used'"
+                @change="apply({ spaceVolumeShowFree: inputValue($event) === 'free' })" name="space-volume-display" :disabled="!status.showSpaceVolumeCapacity">
                 <option value="used">{{ t('settings.usedSpace') }}</option>
                 <option value="free">{{ t('settings.freeSpace') }}</option>
               </select>
             </label>
             <label class="settings-toggle">
-              <input v-model="spaceVolumeSettings.spaceVolumeCapacityBar" name="space-volume-capacity-bar" type="checkbox"
-                :disabled="!spaceVolumeSettings.showSpaceVolumeCapacity">{{ t('settings.capacityBar') }}
+              <input :checked="status.spaceVolumeCapacityBar" @change="apply({ spaceVolumeCapacityBar: checked($event) })" name="space-volume-capacity-bar" type="checkbox"
+                :disabled="!status.showSpaceVolumeCapacity">{{ t('settings.capacityBar') }}
             </label>
             <div v-for="group in ['enabled', 'archive'] as const" :key="group" class="growth-group">
               <label class="settings-toggle">
-                <input v-model="growth[group]" :name="'growth-' + group" type="checkbox">{{ t('settings.growth.' + group) }}
+                <input :checked="status.growth[group]" @change="apply({ growth: { [group]: checked($event) } })"
+                  :name="'growth-' + group" type="checkbox">{{ t('settings.growth.' + group) }}
               </label>
               <p class="settings-note">{{ t('settings.growth.' + group + 'Note') }}</p>
               <div class="growth-fields">
                 <label v-for="key in group === 'enabled' ? recordingFields : archiveFields" :key="key" class="settings-port">
                   {{ t('settings.growth.' + key) }}
-                  <input v-model.number="growth[key]" :name="'growth-' + key" type="number" min="1" max="2147483647" step="1" required
-                    :aria-invalid="growthError === key || undefined" :aria-describedby="growthError === key ? 'settings-error' : undefined"
-                    @input="growthError = undefined">
+                  <input :value="editing?.key === key ? editing.value : status.growth[key]" :name="'growth-' + key"
+                    type="number" min="1" max="2147483647" step="1" required
+                    :aria-invalid="invalid === key || undefined" :aria-describedby="invalid === key ? 'settings-error' : undefined"
+                    @input="editNumber(key, $event)" @blur="commitNumber" @keydown.enter.prevent="commitNumber">
                 </label>
               </div>
             </div>
           </section>
           <section v-if="status?.searchServiceAvailable" v-show="tab === 'service'" id="settings-panel-service"
             class="settings-service" role="tabpanel" aria-labelledby="service-settings-title">
-            <label class="settings-toggle"><input v-model="enabled" name="search-service-enabled" type="checkbox">{{ t('settings.enableSearchService') }}</label>
+            <label class="settings-toggle"><input :checked="status.enabled" @change="apply({ enabled: checked($event) })" name="search-service-enabled" type="checkbox">{{ t('settings.enableSearchService') }}</label>
             <label class="settings-port">
               {{ t('settings.port') }}
-              <input ref="portInput" v-model="port" type="number" min="1" max="65535" step="1" required
-                :aria-invalid="portError ? true : undefined" :aria-describedby="portError ? 'settings-error' : undefined"
-                @input="portError = false">
+              <input :value="editing?.key === 'port' ? editing.value : status.port" type="number" min="1" max="65535" step="1" required
+                :aria-invalid="invalid === 'port' || undefined" :aria-describedby="invalid === 'port' ? 'settings-error' : undefined"
+                @input="editNumber('port', $event)" @blur="commitNumber" @keydown.enter.prevent="commitNumber">
             </label>
-            <button type="button" class="outlined-button" :disabled="!status?.enabled" @click="restart">{{ t('settings.restartService') }}</button>
+            <button type="button" class="outlined-button" :disabled="!status?.enabled" @click="emit('request', { type: 'restartSearchService' })">{{ t('settings.restartService') }}</button>
             <dl class="settings-status">
               <dt>{{ t('settings.serviceStatus') }}</dt><dd role="status">{{ serviceState }}</dd>
               <dt>{{ t('settings.serviceAddress') }}</dt><dd>{{ status?.address ?? '—' }}</dd>
             </dl>
             <p v-if="status?.portOverridden" class="settings-note">{{ t('settings.portOverridden') }}</p>
+            <section class="settings-example" aria-labelledby="mcp-title">
+              <h3 id="mcp-title">{{ t('settings.mcpAddress') }}</h3>
+              <div v-if="mcp" class="settings-command">
+                <pre><code>{{ mcp }}</code></pre>
+                <button type="button" class="outlined-button" @click="copy(mcp, 'settings.mcpCopied')">{{ t('settings.copyMcp') }}</button>
+              </div>
+              <p v-else class="settings-note">{{ t('settings.mcpUnavailable') }}</p>
+              <p v-if="copyFeedback?.value === mcp" class="settings-note" role="status">{{ t(copyFeedback.message) }}</p>
+            </section>
             <section v-if="curl" class="settings-example" aria-labelledby="curl-example-title">
               <h3 id="curl-example-title">{{ t('settings.queryExample') }}</h3>
               <div class="settings-command">
                 <pre><code>{{ curl }}</code></pre>
-                <button type="button" class="outlined-button" @click="copy">{{ t('settings.copyExample') }}</button>
+                <button type="button" class="outlined-button" @click="copy(curl, 'settings.exampleCopied')">{{ t('settings.copyExample') }}</button>
               </div>
               <p class="settings-note">{{ t('settings.queryExampleNote') }}</p>
-              <p v-if="copyFeedback" class="settings-note" role="status">{{ t(copyFeedback) }}</p>
+              <p v-if="copyFeedback?.value === curl" class="settings-note" role="status">{{ t(copyFeedback.message) }}</p>
             </section>
           </section>
         </fieldset>
-      </form>
+      </div>
     </div>
-    <footer class="settings-footer">
+    <footer v-if="status?.indexRestartRequired || error" class="settings-footer">
       <div class="settings-feedback">
         <p v-if="status?.indexRestartRequired" class="settings-note" role="status">{{ t('settings.indexRestartRequired') }}</p>
         <p v-if="error" id="settings-error" class="settings-error" role="alert">{{ error }}</p>
       </div>
-      <button type="submit" form="desktop-settings" class="outlined-button" :disabled="!connected || !status || busy">
-        {{ t('settings.saveAndApply') }}
-      </button>
     </footer>
   </section>
 </template>
@@ -333,7 +317,7 @@ defineExpose({ focusBack })
 .settings-content fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .settings-toggle, .settings-port, .settings-select { display: flex; align-items: center; gap: 8px; }
 .settings-select { flex-wrap: wrap; }
-.settings-toggle + .settings-toggle { margin-top: 7px; }
+.settings-select + .settings-toggle, .settings-toggle + .settings-toggle { margin-top: 7px; }
 .settings-note.index-settings-note { margin: 12px 0 7px; }
 .settings-port, .settings-capacity-display { margin: 12px 0; }
 .settings-toggle input { accent-color: var(--accent); }
@@ -355,7 +339,7 @@ defineExpose({ focusBack })
   margin-top: 10px;
 }
 .growth-fields label { justify-content: space-between; margin: 0; }
-.growth-fields input[aria-invalid="true"] { border-color: var(--warning); }
+.settings-port input[aria-invalid="true"] { border-color: var(--warning); }
 .settings-select select:disabled { color: var(--muted); }
 .settings-port input:focus { outline: 1px solid var(--accent); }
 .settings-status { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 16px 0 0; }
@@ -364,19 +348,17 @@ defineExpose({ focusBack })
 .settings-note, .settings-error { margin: 5px 0 0; }
 .settings-error { color: var(--warning); }
 .settings-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
   padding: 10px 16px;
   border-top: 1px solid var(--border);
   background: var(--chrome);
 }
-.settings-footer button { flex: none; }
+
 .settings-feedback p { margin: 0; }
 .settings-feedback p + p { margin-top: 4px; }
-.settings-example { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
-.settings-example h3 { margin: 0 0 7px; font-size: 13px; }
+.settings-commands, .settings-example { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.settings-commands span { overflow-wrap: anywhere; }
+.settings-commands .settings-note { margin-bottom: 10px; }
+.settings-commands h3, .settings-example h3 { margin: 0 0 7px; font-size: 13px; }
 .settings-command { display: flex; align-items: center; gap: 8px; }
 .settings-command pre {
   flex: 1;

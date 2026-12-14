@@ -1,14 +1,14 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { fileMenuActions, type SettingsStatus } from './desktop'
+import { fileMenuActions, type ExplorerCommands, type SettingsStatus } from './desktop'
 import { t } from './localization'
 
 let nextMenu = 0
 
 /** 两个视图共用一次右键的加载与关闭流程。只有原生菜单返回的编号可以提交。 */
-export function useFileMenu(reportError: (message: string) => void) {
+export function useFileMenu(reportError: (message: string) => void, remember: (commands: ExplorerCommands) => void) {
   const app = ref('')
-  const commands = shallowRef<[number, string][]>([])
+  const commands = shallowRef<[number, string, string][]>([])
   const iconColumn = ref(false)
   const appIcon = ref<string | null>(null)
   const commandIcons = shallowRef<Record<number, string>>({})
@@ -60,8 +60,16 @@ export function useFileMenu(reportError: (message: string) => void) {
     }
     if (!settings?.showExplorerCommands || !keys.length) return
     requestedCommands = true
-    void invoke<[number, string][]>('explorer_commands', { id, keys }).then(async items => {
+    const known = settings.explorerCommands ?? {}
+    const disabled = Object.keys(known).filter(key => !known[key].enabled)
+    void invoke<typeof commands.value>('explorer_commands', { id, keys, disabled }).then(async items => {
       if (id !== current || !items.length) return
+      // 只在首次发现时写入，避免把菜单查询变成每次右击都要保存的操作。
+      const additions: ExplorerCommands = {}
+      for (const [, label, key] of items) {
+        if (!known[key]) additions[key] = { label, enabled: true }
+      }
+      if (Object.keys(additions).length) remember(additions)
       const { top, bottom, height } = element.getBoundingClientRect()
       const below = window.innerHeight - bottom
       // 扩展区向上或向下展开，保持常驻命令的纵向位置。

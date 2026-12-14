@@ -248,7 +248,7 @@ internal sealed partial class DesktopSession
                 case "setSkipExitIndexSave":
                     ChangeSettings(() =>
                     {
-                        SaveSettings(settings with { SkipExitIndexSave = request.SkipExitIndexSave });
+                        if (request.SkipExitIndexSave is bool skip) SaveSettings(settings with { SkipExitIndexSave = skip });
                         return Task.CompletedTask;
                     }, exitPreference: true);
                     break;
@@ -670,17 +670,16 @@ internal sealed partial class DesktopSession
 
     private Task ApplySettingsAsync(DesktopRequest request)
     {
-        if (request.SearchDirectorySizes is not bool includeDirectories)
-            throw new ArgumentException(locale.Text("backend.settings.incomplete"));
         if (request.Growth is { Valid: false }) throw new ArgumentException(locale.Text("backend.history.invalidSettings"));
-        var next = settings with
+        // 等轮到本次写入时才合并变更。连续点击和服务换端口期间不能用旧表单覆盖其他设置。
+        var next = settings.WithExplorerCommands(request.ExplorerCommands) with
         {
             Growth = request.Growth ?? settings.Growth,
             ShowDefaultApp = request.ShowDefaultApp ?? settings.ShowDefaultApp,
             ShowExplorerCommands = request.ShowExplorerCommands ?? settings.ShowExplorerCommands,
             ShowMenuIcons = request.ShowMenuIcons ?? settings.ShowMenuIcons,
-            SearchDirectorySizes = includeDirectories,
-            SkipExitIndexSave = request.SkipExitIndexSave,
+            SearchDirectorySizes = request.SearchDirectorySizes ?? settings.SearchDirectorySizes,
+            SkipExitIndexSave = request.SkipExitIndexSave ?? settings.SkipExitIndexSave,
             PrecomputeSort = request.PrecomputeSort ?? settings.PrecomputeSort,
             IndexCreationTime = request.IndexCreationTime ?? settings.IndexCreationTime,
             IndexModifiedTime = request.IndexModifiedTime ?? settings.IndexModifiedTime,
@@ -691,10 +690,11 @@ internal sealed partial class DesktopSession
             Language = request.Language is null ? settings.Language : DesktopLocale.NormalizePreference(request.Language)
         };
 #if HTTP_SEARCH_SERVICE
-        if (request.Enabled is not bool enable) throw new ArgumentException(locale.Text("backend.settings.incomplete"));
-        if (enable != SearchServiceEnabled || request.Port != settings.SearchServicePort)
-            return searchService.ApplyAsync(enable, request.Port,
-                () => SaveSettings(next with { SearchServiceEnabled = enable, SearchServicePort = request.Port }));
+        bool enable = request.Enabled ?? SearchServiceEnabled;
+        int port = request.Port ?? settings.SearchServicePort;
+        if (enable != SearchServiceEnabled || port != settings.SearchServicePort)
+            return searchService.ApplyAsync(enable, port,
+                () => SaveSettings(next with { SearchServiceEnabled = enable, SearchServicePort = port }));
 #endif
         SaveSettings(next);
         return Task.CompletedTask;
@@ -726,7 +726,7 @@ internal sealed partial class DesktopSession
             settings.PrecomputeSort, settings.IndexCreationTime, settings.IndexModifiedTime, settings.IndexFileSize,
             settings.Metadata != host.Metadata, settings.ShowSpaceVolumeCapacity, settings.SpaceVolumeShowFree,
             settings.SpaceVolumeCapacityBar, settings.Language, locale.Tag, settings.Growth,
-            settings.ShowDefaultApp, settings.ShowExplorerCommands, settings.ShowMenuIcons);
+            settings.ShowDefaultApp, settings.ShowExplorerCommands, settings.ShowMenuIcons, settings.ExplorerCommands);
         publish(settingsStatus);
     }
 
@@ -854,7 +854,8 @@ internal sealed partial class DesktopSession
         bool Running, bool Busy, string? Error, bool SearchDirectorySizes, bool SkipExitIndexSave,
         bool PrecomputeSort, bool IndexCreationTime, bool IndexModifiedTime, bool IndexFileSize, bool IndexRestartRequired,
         bool ShowSpaceVolumeCapacity, bool SpaceVolumeShowFree, bool SpaceVolumeCapacityBar, string Language, string EffectiveLanguage,
-        GrowthSettings Growth, bool ShowDefaultApp, bool ShowExplorerCommands, bool ShowMenuIcons)
+        GrowthSettings Growth, bool ShowDefaultApp, bool ShowExplorerCommands, bool ShowMenuIcons,
+        Dictionary<string, ExplorerCommandSetting>? ExplorerCommands)
     {
         public string Type => "settingsStatus";
     }
@@ -863,12 +864,13 @@ internal sealed partial class DesktopSession
         bool Descending = false, bool MatchPath = true, int Offset = 0, string Key = "", long WindowHandle = 0, string[]? Extensions = null,
         string Root = "", string DirectoryId = "", string Path = "", string? VolumeKey = null, string[]? BreadcrumbIds = null,
         long DetailId = 0, string[]? DirectoryIds = null, string[]? ManualDirectoryIds = null, string[]? BranchIds = null,
-        bool SkipExitIndexSave = false, string? FileReference = null, bool? Enabled = null, int Port = 0,
+        bool? SkipExitIndexSave = null, string? FileReference = null, bool? Enabled = null, int? Port = null,
         bool? SearchDirectorySizes = null, bool? PrecomputeSort = null, bool? IndexCreationTime = null,
         bool? IndexModifiedTime = null, bool? IndexFileSize = null, bool? ShowSpaceVolumeCapacity = null,
         bool? SpaceVolumeShowFree = null, bool? SpaceVolumeCapacityBar = null, bool IncludeFiles = true, bool IncludeDirectories = true,
         long? MinSizeBytes = null, long? MaxSizeBytes = null, DateOnly? CreatedFrom = null, DateOnly? CreatedThrough = null,
         DateOnly? ModifiedFrom = null, DateOnly? ModifiedThrough = null, string? Language = null,
         GrowthSettings? Growth = null, long FromMs = 0, long ToMs = 0, bool? ShowDefaultApp = null,
-        bool? ShowExplorerCommands = null, bool? ShowMenuIcons = null);
+        bool? ShowExplorerCommands = null, bool? ShowMenuIcons = null,
+        Dictionary<string, ExplorerCommandSetting>? ExplorerCommands = null);
 }

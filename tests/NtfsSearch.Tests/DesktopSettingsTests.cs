@@ -6,6 +6,32 @@ namespace NtfsSearch.Tests;
 public sealed class DesktopSettingsTests
 {
     [Fact]
+    public void DiscoveringMoreCommandsKeepsHiddenItemsAndPublishedPreferences()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));
+        try
+        {
+            var initial = new DesktopSettings(SkipExitIndexSave: true).WithExplorerCommands(new()
+            {
+                ["verb:vscode"] = new("通过 Code 打开", true),
+                ["title:Code (Auto)"] = new("Code (Auto)", true)
+            });
+            var hidden = initial.WithExplorerCommands(new() { ["verb:vscode"] = new("通过 Code 打开", false) });
+            var discovered = hidden.WithExplorerCommands(new() { ["verb:git_shell"] = new("Git Bash Here", true) });
+            discovered.Save(directory);
+
+            Assert.True(initial.ExplorerCommands!["verb:vscode"].Enabled);
+            Assert.Equal(2, hidden.ExplorerCommands!.Count);
+            var restored = DesktopSettings.Load(directory);
+            Assert.True(restored.SkipExitIndexSave);
+            Assert.False(restored.ExplorerCommands!["verb:vscode"].Enabled);
+            Assert.True(restored.ExplorerCommands["title:Code (Auto)"].Enabled);
+            Assert.Equal("Git Bash Here", restored.ExplorerCommands["verb:git_shell"].Label);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void InvalidGrowthValuesKeepDisabledOptionsAndOtherLimits()
     {
         string directory = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"));

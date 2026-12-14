@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { fileMenuActions, type FileAction, type SearchRow, type SettingsStatus, type SortField } from './desktop'
+import { fileMenuActions, type ExplorerCommands, type FileAction, type SearchRow, type SettingsStatus, type SortField } from './desktop'
 import { moveMenuFocus, useFileMenu } from './file-menu'
 import { fileTypeIcon, setVisibleFileTypes } from './file-type-icons'
 import { t } from './localization'
@@ -23,6 +23,7 @@ const emit = defineEmits<{
   delete: [keys: string[], permanent: boolean]
   clipboard: [keys: string[], cut: boolean]
   commandError: [message: string]
+  discoverCommands: [commands: ExplorerCommands]
 }>()
 
 const columns = [
@@ -37,7 +38,7 @@ const scroller = ref<HTMLElement>()
 const grid = ref<HTMLTableElement>()
 const menuElement = ref<HTMLDivElement>()
 const { label, commands, iconColumn, appIcon, commandIcons, load, finish, showProperties } =
-  useFileMenu(message => emit('commandError', message))
+  useFileMenu(message => emit('commandError', message), items => emit('discoverCommands', items))
 const menu = shallowRef<{ key: string; left: number; top: number }>()
 const columnWidths = shallowRef<number[]>()
 const columnDrag = shallowRef<{ index: number; pointer: number; startX: number; widths: number[] }>()

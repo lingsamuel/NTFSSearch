@@ -340,15 +340,15 @@ async function verifyDesktopInteraction() {
   assert.deepEqual(await selection(), [3, 4, 5, 6], '前台激活保留所选结果')
 
   await click('设置')
-  const draft = "document.querySelector('input[name=search-directory-sizes]')"
-  await until(() => evaluate(`${draft}?.matches(':enabled')`), '设置草稿可编辑')
-  const previous = await evaluate(`${draft}.checked`)
-  await evaluate(`${draft}.click()`)
+  const sizeSetting = "document.querySelector('input[name=search-directory-sizes]')"
+  await until(settingsReady, '已加载设置')
+  const previous = await evaluate(`${sizeSetting}.checked`)
+  await evaluate(`${sizeSetting}.click()`)
   assert.equal(await mainWindowAction(hwnd, 'activate'), true)
   await until(searchFocused, '设置页激活后回搜索')
   await click('设置')
-  await until(() => evaluate(`${draft}?.matches(':enabled')`), '恢复后设置草稿可编辑')
-  assert.equal(await evaluate(`${draft}.checked`), !previous, '重新打开设置可继续编辑草稿')
+  await until(settingsReady, '恢复后设置可编辑')
+  assert.equal(await evaluate(`${sizeSetting}.checked`), !previous, '前台激活不丢失即时变更')
   await click('返回')
 
   const bottom = await evaluate(`(() => {
@@ -498,7 +498,7 @@ async function verifySearchFileCommands() {
   await assert.rejects(access(file), { code: 'ENOENT' })
 }
 
-async function verifyFileMenu() {
+async function verifyFileMenu(total) {
   const folder = await mkdtemp(join(output, 'menu-'))
   const file = join(folder, '演示 文件.txt')
   const unknown = join(folder, '无关联.ntfs-search-unknown-type')
@@ -578,8 +578,10 @@ async function verifyFileMenu() {
   assert.deepEqual(await position(), initial, '向上扩展时固定原有按钮')
   assert.equal(await evaluate("document.activeElement.textContent.trim()"), '打开方式…')
   const labels = await extras()
+  const fileCommands = await evaluate("menuRequests.find(r => r.name === 'explorer_commands').data")
   console.log('文件命令', labels)
   assert.deepEqual(labels.filter(name => hidden.test(name)), [])
+  assert.ok(!labels.some(label => /^(编辑|预览|打印|设置为桌面背景|Edit|Preview|Print|Set as desktop background)$/i.test(label)))
   assert.ok(!labels.some(label => /^(打开|复制|剪切|删除|Open|Copy|Cut|Delete)$/i.test(label)))
   const appName = await evaluate("menuRequests.find(r => r.name === 'default_app_name').data")
   assert.ok(appName, '测试机需要有 .txt 默认应用')
@@ -636,7 +638,7 @@ async function verifyFileMenu() {
     const expanded = await bounds()
     assert.ok(expanded.width > start.width && expanded.width < 296, '按名称和快捷键需要的空间扩宽')
     assert.ok(await evaluate(`${first}.querySelector('span').scrollWidth <= ${first}.querySelector('span').clientWidth`))
-    await evaluate("menuRequests.find(r => r.name === 'explorer_commands').release([[1, '超长命令'.repeat(12)]])")
+    await evaluate("menuRequests.find(r => r.name === 'explorer_commands').release([[1, '超长命令'.repeat(12), 'verb:long']])")
     await until(async () => (await extras()).length, '显示超长命令')
     const capped = await bounds()
     assert.equal(capped.width, 296)
@@ -669,9 +671,46 @@ async function verifyFileMenu() {
   await writeFile(file, '新文件')
   await click('属性')
   await until(() => evaluate("document.querySelector('.operation-feedback.error')?.textContent.includes('身份')"), '拒绝查看替换后的目标')
+  await evaluate("document.querySelector('.operation-feedback.error button').click()")
   await refresh()
 
-  await verifySpaceFileMenu(appName)
+  const options = "[...document.querySelectorAll('input[name=shell-command]')]"
+  const firstKey = fileCommands[0][2]
+  const remaining = fileCommands.filter(([, , key]) => key !== firstKey).map(([, label]) => label)
+  assert.ok(remaining.length, '测试机需要至少两个可单独控制的 Shell 命令')
+  await click('设置')
+  await until(settingsReady, '已加载发现的命令')
+  const known = await evaluate(`${options}.map(input => input.closest('label').textContent.trim())`)
+  for (const label of [...labels, ...directory]) assert.ok(known.includes(label), label)
+  await evaluate(`${options}.find(input => input.value === ${JSON.stringify(firstKey)}).click()`)
+  await screenshot('settings-commands.png')
+  await click('返回')
+  await open(0)
+  await until(async () => (await extras()).length, '禁用一项后加载剩余命令')
+  assert.deepEqual(await extras(), remaining)
+  await key('Escape')
+  await verifySpaceFileMenu(appName, remaining)
+
+  await click('设置')
+  await until(settingsReady, '已载入共享偏好')
+  await evaluate(`${options}.filter(input => input.checked).forEach(input => input.click())`)
+  await until(settingsReady, '连续禁用所有命令')
+  await click('返回')
+  await evaluate('menuRequests.length = iconRequests.length = 0')
+  await open(0)
+  await until(() => evaluate("menuRequests.find(r => r.name === 'explorer_commands')?.data"), '所有命令禁用后原生返回空列表')
+  assert.deepEqual(await evaluate("menuRequests.find(r => r.name === 'explorer_commands').data"), [])
+  assert.equal(await evaluate(`${menu}.querySelector('.explorer-commands')`), null)
+  assert.equal(await evaluate("iconRequests.some(r => r.name === 'explorer_menu_icons')"), false)
+  await key('Escape')
+  await click('设置')
+  await evaluate(`${options}.forEach(input => input.click())`)
+  await until(settingsReady, '重新开启扩展命令')
+  await click('返回')
+  await open(0)
+  await until(async () => (await extras()).length, '恢复后再次加载')
+  assert.deepEqual(await extras(), labels)
+  await key('Escape')
   for (const [names, commands, icons] of [[false, true, true], [true, false, true], [true, true, false], [false, false, true]]) {
     await click('设置')
     await until(() => evaluate("document.querySelector('input[name=show-default-app]')?.matches(':enabled')"), '通用菜单设置可用')
@@ -680,13 +719,12 @@ async function verifyFileMenu() {
       const checkbox = document.querySelector('input[name=' + name + ']')
       if (checkbox.checked !== enabled) checkbox.click()
     }`)
-    await click('保存并应用')
     await until(async () => {
       const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
       return settings.ShowDefaultApp === names && settings.ShowExplorerCommands === commands
         && settings.ShowMenuIcons === icons
-        && await evaluate("document.querySelector('.settings-footer button').disabled === false")
-    }, '保存并应用右键菜单设置')
+        && await settingsReady()
+    }, '即时应用右键菜单设置')
     await evaluate("document.querySelector('.settings-toolbar button').click(); menuRequests.length = iconRequests.length = 0")
     await open(0, 20)
     if (names) await until(async () => await caption() === '用 ' + appName + ' 打开', '单独显示默认程序')
@@ -702,9 +740,19 @@ async function verifyFileMenu() {
     if (!names && !commands) await checkProperties(/演示 文件/)
     else await key('Escape')
   }
+  await click('设置')
+  await evaluate(`${options}.find(input => input.value === ${JSON.stringify(firstKey)}).click()`)
+  await until(settingsReady, '关闭总开关时也可独立设置命令')
+  await quitApplication()
+  socket.close()
+  launchApplication()
+  await waitForDesktop(total)
+  await click('设置')
+  await until(settingsReady, '重启后恢复已知命令')
+  assert.deepEqual(await evaluate(`${options}.filter(input => !input.checked).map(input => input.value)`), [firstKey])
 }
 
-async function verifySpaceFileMenu(appName) {
+async function verifySpaceFileMenu(appName, expectedCommands) {
   // 用搜索夹具中的真实文件替换演示树图中的单个条目。路径和 NTFS 身份均由原生 Shell 校验。
   await evaluate(`(async () => {
     const tauri = window.__TAURI_INTERNALS__
@@ -744,6 +792,8 @@ async function verifySpaceFileMenu(appName) {
   await until(() => evaluate(`Boolean(${popover}?.querySelector('.explorer-commands button'))
     && ${popover}.querySelector('button').textContent.trim() === ${JSON.stringify('用 ' + appName + ' 打开')}`), '空间分析默认程序与扩展命令')
   assert.ok(await evaluate(`${popover}.textContent.includes('临时排除')`))
+  assert.deepEqual(await evaluate(`[...${popover}.querySelectorAll('.explorer-commands button')].map(b => b.textContent.trim())`),
+    expectedCommands, '两个视图共用逐项禁用设置')
   await until(() => evaluate(`${popover}.querySelector('button img')?.naturalWidth > 0`), '空间分析默认程序图标')
   const loaded = await evaluate(`${popover}.getBoundingClientRect().toJSON()`)
   assert.ok(loaded.width >= initial.width && loaded.width <= 296 && loaded.left >= 3.99 && loaded.right <= 656.01)
@@ -1050,6 +1100,7 @@ async function windowMenu(menu, item) {
   await clickButton(menu)
   await clickButton(item)
 }
+const settingsReady = () => evaluate("document.querySelector('.settings-content')?.getAttribute('aria-busy') === 'false'")
 const click = label => label === '设置' ? windowMenu('工具', '设置…') : clickButton(label)
 
 async function verifyAdvancedSearch() {
@@ -1154,7 +1205,7 @@ async function verifyAdvancedSearch() {
   await click('返回')
 }
 
-async function verifySearchServiceSettings() {
+async function verifySearchServiceSettings(total) {
   const enabled = '.settings-workspace input[name=search-service-enabled]'
   const searchSizes = '.settings-workspace input[name=search-directory-sizes]'
   const saveExit = '.settings-workspace input[name=save-exit-index]'
@@ -1164,6 +1215,7 @@ async function verifySearchServiceSettings() {
   const portInput = '.settings-service input[type=number]'
   const setPort = value => evaluate(`(() => {
     const field = document.querySelector('${portInput}');
+    field.focus();
     field.value = '${value}';
     field.dispatchEvent(new Event('input', { bubbles: true }));
   })()`)
@@ -1180,22 +1232,39 @@ async function verifySearchServiceSettings() {
   assert.equal(await evaluate(`document.querySelector('${enabled}').checked`), true)
   assert.equal(await checked(searchSizes), true)
   assert.equal(await checked(saveExit), false)
-  assert.equal(await evaluate("Boolean(document.querySelector('.settings-footer button[type=submit]'))"), true)
+  assert.equal(await evaluate("Boolean(document.querySelector('.settings-workspace button[type=submit]'))"), false)
   assert.equal(await evaluate(`document.querySelector('${portInput}').value`), '18791')
   assert.match(await evaluate("document.querySelector('.settings-workspace').textContent"), /NTFS_SEARCH_PORT/)
-  assert.equal(await evaluate("document.querySelector('.settings-command code').textContent"), curl)
-
+  const mcpSection = "document.querySelector('[aria-labelledby=mcp-title]')"
+  const mcpAddress = () => evaluate(`${mcpSection}.querySelector('code')?.textContent`)
+  assert.equal(await evaluate("document.querySelector('[aria-labelledby=curl-example-title] code').textContent"), curl)
+  assert.equal(await mcpAddress(), address + '/mcp', 'MCP 使用实际端口而非输入框的值')
+  // 独立桌面与用户共用剪贴板，只接收应用请求复制的内容。
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { value: {
+    writeText: async text => { window.copiedText = text }
+  }, configurable: true }); ${mcpSection}.querySelector('button').click()`)
+  assert.equal(await evaluate('window.copiedText'), address + '/mcp')
+  await screenshot('settings-service.png')
   await setPort(65536)
-  await click('保存并应用')
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))")
   assert.match(await evaluate("document.querySelector('.settings-workspace [role=alert]').textContent"), /65535/)
   assert.equal(await status('运行中'), true)
-  await setPort(18791)
+  const spare = createServer().listen(0, '127.0.0.1')
+  await once(spare, 'listening')
+  const selectedPort = spare.address().port
+  await new Promise(resolve => spare.close(resolve))
+  await setPort(selectedPort)
+  assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).SearchServicePort, undefined, '输入中不提交端口')
+  await evaluate('document.activeElement.blur()')
+  await until(async () => await settingsReady() && JSON.parse(await readFile(settingsPath, 'utf8')).SearchServicePort === selectedPort, '端口失焦提交')
+  assert.equal(await mcpAddress(), address + '/mcp')
   await evaluate(`document.querySelector('${enabled}').click()`)
-  await click('保存并应用')
   await until(() => status('已禁用'), '应用后停止 HTTP 服务')
+  assert.equal(await evaluate(`${mcpSection}.querySelector('button')`), null)
+  assert.equal(await mcpAddress(), undefined)
   await evaluate(`document.querySelector('${enabled}').click()`)
-  await click('保存并应用')
   await until(() => status('运行中'), '应用后启动 HTTP 服务')
+  assert.equal(await mcpAddress(), address + '/mcp')
   await toggle(searchSizes)
   await toggle(saveExit)
   await click('重启服务')
@@ -1206,11 +1275,10 @@ async function verifySearchServiceSettings() {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: 'HELLO 000901', limit: 1 }), signal: AbortSignal.timeout(5000),
   })).status, 200)
-  await click('保存并应用')
   await until(async () => {
     const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
     return await status('运行中') && settings.SearchDirectorySizes === false && settings.SkipExitIndexSave === false
-  }, '全局保存搜索与索引设置')
+  }, '快速连续修改搜索与索引设置')
 
   await click('返回')
   assert.equal(await visible('.settings-workspace'), false)
@@ -1240,11 +1308,41 @@ async function verifySearchServiceSettings() {
   })()`)
   await click('搜索服务')
   await until(() => status('运行中'), '托盘事件打开同一设置页')
-  assert.equal(await checked(searchSizes), false, '返回时丢弃未保存的目录设置')
+  assert.equal(await checked(searchSizes), true, '立即返回也不丢失目录设置')
   assert.equal(await visible('.space-map'), false)
   await click('返回')
   assert.equal(await visible('.space-map'), true)
   assert.equal(await evaluate("document.querySelector('.space-level').value"), '3')
+
+  // 移除环境变量覆盖后验证真实换端口。失败请求之后的设置照常提交，并保留端口失败提示。
+  await quitApplication()
+  socket.close()
+  delete applicationEnv.NTFS_SEARCH_PORT
+  launchApplication()
+  await waitForDesktop(total)
+  await click('设置')
+  await click('搜索服务')
+  await until(() => status('运行中'), '使用保存的端口重新启动')
+  const originalMcp = `http://127.0.0.1:${selectedPort}/mcp`
+  assert.equal(await mcpAddress(), originalMcp)
+  const occupied = createServer().listen(0, '127.0.0.1')
+  await once(occupied, 'listening')
+  const nextPort = occupied.address().port
+  try {
+    await setPort(nextPort)
+    await evaluate(`document.activeElement.blur(); document.querySelector('${searchSizes}').click()`)
+    await until(settingsReady, '端口冲突后的设置写入完成')
+    assert.equal(await evaluate(`document.querySelector('${portInput}').value`), String(selectedPort))
+    assert.ok(await evaluate(`document.querySelector('.settings-error')?.textContent.includes('${nextPort}')`))
+    assert.equal(await mcpAddress(), originalMcp)
+    assert.equal(JSON.parse(await readFile(settingsPath, 'utf8')).SearchDirectorySizes, false)
+  } finally {
+    await new Promise(resolve => occupied.close(resolve))
+  }
+  await setPort(nextPort)
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))")
+  await until(async () => await mcpAddress() === `http://127.0.0.1:${nextPort}/mcp`, '切换后显示新地址')
+  assert.equal(await evaluate("document.querySelector('.settings-error')"), null)
 }
 
 async function waitForDesktop(total) {
@@ -1428,7 +1526,6 @@ async function verifyIndexMemorySettings(total) {
   const defaults = { PrecomputeSort: true, IndexCreationTime: false, IndexModifiedTime: true, IndexFileSize: true }
   const disabledColumns = { PrecomputeSort: false, IndexCreationTime: true, IndexModifiedTime: false, IndexFileSize: false }
   const field = name => `document.querySelector('.settings-workspace input[name=${name}]')`
-  const ready = () => evaluate("document.querySelector('.settings-footer button[type=submit]')?.disabled === false")
   const columns = () => evaluate("[...document.querySelectorAll('thead .column-label')].map(label => label.textContent)")
   const pendingRestart = () => evaluate("Boolean(document.querySelector('.settings-feedback [role=status]'))")
   const folderSizes = () => evaluate(`(() => {
@@ -1438,7 +1535,7 @@ async function verifyIndexMemorySettings(total) {
   const spaceEnabled = () => evaluate("document.querySelector('button[aria-label=空间分析]')?.disabled === false")
   async function openSettings() {
     await click('设置')
-    await until(ready, '索引设置加载完成')
+    await until(settingsReady, '索引设置加载完成')
     await click('索引')
   }
   async function checkSwitches(values) {
@@ -1454,11 +1551,10 @@ async function verifyIndexMemorySettings(total) {
       })()`)
     }
   }
-  async function saveSwitches(values, needsRestart) {
-    await click('保存并应用')
+  async function checkAppliedSwitches(values, needsRestart) {
     await until(async () => {
       const saved = JSON.parse(await readFile(settingsPath, 'utf8'))
-      return await ready() && saved.SearchDirectorySizes === true
+      return await settingsReady() && saved.SearchDirectorySizes === true
         && Object.entries(values).every(([name, checked]) => saved[name] === checked)
     }, '保存索引设置和文件夹大小偏好')
     assert.equal(await pendingRestart(), needsRestart, '只有元数据列变更需要重启')
@@ -1481,7 +1577,7 @@ async function verifyIndexMemorySettings(total) {
   for (const precompute of [false, true, false, true]) {
     const values = { PrecomputeSort: precompute }
     await editSwitches(values)
-    await saveSwitches(values, false)
+    await checkAppliedSwitches(values, false)
     await click('返回')
     assert.deepEqual(await columns(), allColumns)
     assert.equal(await evaluate("document.querySelector('thead th[aria-sort=ascending]').textContent.trim()"), '大小')
@@ -1492,13 +1588,12 @@ async function verifyIndexMemorySettings(total) {
   assert.match(await evaluate(`(() => {
     const input = ${field('precompute-sort')};
     return document.getElementById(input.getAttribute('aria-describedby'))?.textContent ?? '';
-  })()`), /保存后立即生效/)
-  assert.match(await evaluate("document.querySelector('[aria-labelledby=index-settings-title]').textContent"), /保存后，以下索引设置将在下次重启时生效/)
+  })()`), /立即生效/)
+  assert.match(await evaluate("document.querySelector('[aria-labelledby=index-settings-title]').textContent"), /以下索引设置将在下次重启时生效/)
   await editSwitches(disabledColumns)
   assert.deepEqual(await folderSizes(), { checked: true, disabled: true })
   assert.match(await evaluate("document.querySelector('[aria-labelledby=search-settings-title]').textContent"), /依赖.*索引文件大小/)
-  assert.equal(await pendingRestart(), false)
-  await saveSwitches(disabledColumns, true)
+  await checkAppliedSwitches(disabledColumns, true)
   await click('返回')
   assert.deepEqual(await columns(), allColumns, '保存后仍使用当前进程的列')
   assert.equal(await spaceEnabled(), true, '保存后空间分析继续使用当前进程设置')
@@ -1509,9 +1604,9 @@ async function verifyIndexMemorySettings(total) {
   assert.equal(await pendingRestart(), true, '重新打开设置仍显示待重启')
   await editSwitches(defaults)
   assert.deepEqual(await folderSizes(), { checked: true, disabled: false })
-  await saveSwitches(defaults, false)
+  await checkAppliedSwitches(defaults, false)
   await editSwitches(disabledColumns)
-  await saveSwitches(disabledColumns, true)
+  await checkAppliedSwitches(disabledColumns, true)
   await restartApplication()
 
   assert.deepEqual(await columns(), ['名称', '完整路径'])
@@ -1526,7 +1621,7 @@ async function verifyIndexMemorySettings(total) {
   const restoredSize = { ...disabledColumns, IndexFileSize: true }
   await editSwitches(restoredSize)
   assert.deepEqual(await folderSizes(), { checked: true, disabled: false })
-  await saveSwitches(restoredSize, true)
+  await checkAppliedSwitches(restoredSize, true)
   await restartApplication()
 
   assert.deepEqual(await columns(), ['名称', '完整路径', '大小'])
@@ -1546,15 +1641,13 @@ async function verifySpaceCapacitySettings() {
   const diskText = () => evaluate(`${picker}?.textContent.trim() ?? ''`)
   const diskFill = () => evaluate(`getComputedStyle(${picker}).getPropertyValue('--volume-fill').trim()`)
   const field = name => `document.querySelector('[name=${name}]')`
-  const ready = () => evaluate("document.querySelector('.settings-footer button')?.disabled === false")
   const openSettings = async () => {
     await clickButton('设置')
-    await until(ready, '空间分析设置已加载')
+    await until(settingsReady, '空间分析设置已加载')
     assert.equal(await selectedTab(), '空间分析')
   }
-  const save = async () => {
-    await click('保存并应用')
-    await until(ready, '保存设置')
+  const checkApplied = async () => {
+    await until(settingsReady, '等待设置生效')
     assert.equal(await evaluate("document.querySelector('.settings-error')?.textContent ?? ''"), '')
   }
   await click('空间分析')
@@ -1586,14 +1679,14 @@ async function verifySpaceCapacitySettings() {
   await click('搜索')
   assert.equal(await selectedTab(), '搜索')
   assert.equal(await visible('#settings-panel-space'), false)
-  await save()
+  await checkApplied()
   await click('返回')
   assert.match(await diskText(), /1\.5 TB \/ 2 TB \(75%\)/)
   assert.equal(await diskFill(), '75%')
 
   await openSettings()
   await evaluate(`${field('space-volume-capacity-bar')}.click()`)
-  await save()
+  await checkApplied()
   await click('返回')
   assert.match(await diskText(), /1\.5 TB \/ 2 TB \(75%\)/)
   assert.equal(await diskFill(), '')
@@ -1601,7 +1694,7 @@ async function verifySpaceCapacitySettings() {
   await openSettings()
   await evaluate(`${field('show-space-volume-capacity')}.click()`)
   assert.equal(await evaluate(`${field('space-volume-display')}.disabled`), true)
-  await save()
+  await checkApplied()
   await click('返回')
   assert.equal(await diskText(), 'D:\\')
   assert.equal(await diskFill(), '')
@@ -1640,8 +1733,10 @@ async function verifySpaceHistory() {
 
   const edit = (name, value, event = 'input') => evaluate(`(() => {
     const field = document.querySelector('[name=${name}]');
+    field.focus();
     field.value = '${value}';
     field.dispatchEvent(new Event('${event}', { bubbles: true }));
+    field.blur();
   })()`)
   await edit('history-range', 'custom', 'change')
   await edit('history-start', '2025-12-01T09:20')
@@ -1689,23 +1784,29 @@ async function verifySpaceHistory() {
   await click('当前占用')
   await until(() => visible('.space-total'), '返回选中卷的树图')
 
-  const ready = () => evaluate("document.querySelector('.settings-footer button')?.disabled === false")
   const writeInterval = () => evaluate("document.querySelector('[name=growth-writeMinutes]').value")
   await clickButton('设置')
-  await until(ready, '载入空间设置')
+  await until(settingsReady, '载入空间设置')
   assert.equal(await writeInterval(), '480')
   await edit('growth-writeMinutes', 0)
-  await click('保存并应用')
-  assert.equal(await evaluate('document.activeElement.name'), 'growth-writeMinutes')
+  assert.equal(await evaluate("document.querySelector('[name=growth-writeMinutes]').getAttribute('aria-invalid')"), 'true')
+  assert.equal(await writeInterval(), '480', '无效数字保留生效值')
   await edit('growth-writeMinutes', 720)
-  await edit('growth-perVolumeMiB', 12)
-  await edit('growth-limitMiB', 20)
+  // 不等上一项的后端回复或 Vue 更新，连续提交同组的两个字段。
+  await evaluate(`for (const [name, value] of [['perVolumeMiB', 12], ['limitMiB', 20]]) {
+    const input = document.querySelector('[name=growth-' + name + ']')
+    input.focus()
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.blur()
+  }`)
   await click('搜索')
-  await click('保存并应用')
-  await until(ready, '保存空间历史设置')
+  await until(settingsReady, '保存空间历史设置')
+  const { Growth } = JSON.parse(await readFile(settingsPath, 'utf8'))
+  assert.deepEqual([Growth.WriteMinutes, Growth.PerVolumeMiB, Growth.LimitMiB], [720, 12, 20])
   await click('返回')
   await clickButton('设置')
-  await until(ready, '重新读取空间历史设置')
+  await until(settingsReady, '重新读取空间历史设置')
   assert.equal(await writeInterval(), '720')
   await click('返回')
   await click('返回搜索')
@@ -1727,10 +1828,7 @@ async function verifyLocalization(total) {
   }
 
   async function changeLanguage(choice, actual = choice) {
-    const previous = await currentLanguage()
     await evaluate(`${language}.value = ${JSON.stringify(choice)}; ${language}.dispatchEvent(new Event('change'));`)
-    assert.equal(await currentLanguage(), previous, '草稿阶段保持当前语言')
-    await evaluate("document.querySelector('.settings-footer button[type=submit]').click()")
     await until(async () => (await currentLanguage()) === actual
       && JSON.parse(await readFile(settingsPath, 'utf8')).Language === choice, '保存语言并切换界面')
     assert.equal(await nativeLanguage(), actual, '原生托盘使用的语言与窗口一致')
@@ -1868,11 +1966,11 @@ try {
   } else if (fileCommandsTest) {
     await verifySearchFileCommands()
   } else if (fileMenuTest) {
-    await verifyFileMenu()
+    await verifyFileMenu(total)
   } else if (searchDeleteTest) {
     await verifySearchDelete()
   } else if (searchServiceSettingsTest) {
-    await verifySearchServiceSettings()
+    await verifySearchServiceSettings(total)
   } else if (spaceFlashTest) {
     await verifySpaceFlash()
   } else if (spaceInteractionTest) {
@@ -1885,13 +1983,11 @@ try {
     await verifyLocalization(total)
   } else if (withoutHttpTest) {
     await click('设置')
-    const settingsReady = () => evaluate("document.querySelector('.settings-footer button[type=submit]')?.disabled === false")
     await until(settingsReady, '无查询服务版设置加载完成')
     assert.equal(await evaluate("Boolean(document.querySelector('.settings-service'))"), false)
     assert.deepEqual(await evaluate("[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)"), ['通用', '搜索', '索引', '空间分析'])
     await click('搜索')
     await evaluate("document.querySelector('input[name=search-directory-sizes]').click()")
-    await click('保存并应用')
     await until(async () => await settingsReady() && JSON.parse(await readFile(settingsPath, 'utf8')).SearchDirectorySizes === false,
       '无查询服务版保存桌面设置')
     await click('返回')

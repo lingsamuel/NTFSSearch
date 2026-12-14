@@ -142,27 +142,28 @@ export interface SpaceHistoryResult {
   rows: { name: string; path: string; added: number; released: number; movedIn: number; movedOut: number; direct: boolean }[]
 }
 
-export const defaultGrowthSettings = {
-  enabled: true, archive: true, perVolumeMiB: 64, limitMiB: 500, days: 30, diskMiB: 1024,
-  bucketMinutes: 5, sampleMinutes: 1, writeMinutes: 480,
-}
-
 export type SettingsTab = 'general' | 'search' | 'index' | 'space' | 'service'
 
 interface IndexSettings {
-  precomputeSort?: boolean
-  indexCreationTime?: boolean
-  indexModifiedTime?: boolean
-  indexFileSize?: boolean
+  precomputeSort: boolean
+  indexCreationTime: boolean
+  indexModifiedTime: boolean
+  indexFileSize: boolean
 }
+
+export type ExplorerCommands = Record<string, { label: string; enabled: boolean }>
 
 export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
   type: 'settingsStatus'
-  growth: typeof defaultGrowthSettings
+  growth: {
+    enabled: boolean; archive: boolean; perVolumeMiB: number; limitMiB: number; days: number; diskMiB: number
+    bucketMinutes: number; sampleMinutes: number; writeMinutes: number
+  }
   language: string
   effectiveLanguage: string
   showDefaultApp: boolean
   showExplorerCommands: boolean
+  explorerCommands: ExplorerCommands | null
   showMenuIcons: boolean
   searchDirectorySizes: boolean
   skipExitIndexSave: boolean
@@ -177,10 +178,10 @@ export interface SettingsStatus extends IndexSettings, SpaceVolumeSettings {
   error: string | null
 }
 
-export type SettingsRequest =
-  | { type: 'getSettings' | 'restartSearchService' }
-  | ({ type: 'applySettings'; enabled?: boolean; port?: number; language?: string; searchDirectorySizes: boolean; skipExitIndexSave: boolean }
-    & IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus, 'growth' | 'showDefaultApp' | 'showExplorerCommands' | 'showMenuIcons'>)
+export type SettingsChange = Partial<IndexSettings & SpaceVolumeSettings & Pick<SettingsStatus,
+  'enabled' | 'port' | 'language' | 'searchDirectorySizes' | 'skipExitIndexSave' | 'showDefaultApp'
+  | 'showExplorerCommands' | 'showMenuIcons' | 'explorerCommands'>> & { growth?: Partial<SettingsStatus['growth']> }
+export type SettingsRequest = { type: 'restartSearchService' } | ({ type: 'applySettings' } & SettingsChange)
 
 export type DesktopMessage =
   | SearchResult
@@ -200,7 +201,7 @@ export type DesktopMessage =
   | { type: 'notice'; message: string }
 
 export type DesktopRequest =
-  | SettingsRequest
+  | (SettingsRequest & { growth?: SettingsStatus['growth'] })
   | ({ type: 'query'; requestId: number; text: string; sort: SortField; descending: boolean; matchPath: boolean
     offset: number; includeFiles: boolean; includeDirectories: boolean } & AdvancedSearchCriteria)
   | { type: 'searchExtensions' | 'cancelSearchExtensions'; requestId: number }

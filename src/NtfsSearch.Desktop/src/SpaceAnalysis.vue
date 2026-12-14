@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SpaceVolumePicker from './SpaceVolumePicker.vue'
 import SpaceHistory from './SpaceHistory.vue'
 import { fileMenuActions, type FileAction, type IndexStatus, type SpaceAnalysisResult, type SpaceEntry,
-  type SpaceExclusion, type SpaceHistoryResult, type SpaceVolumeCapacity, type SettingsStatus } from './desktop'
+  type ExplorerCommands, type SpaceExclusion, type SpaceHistoryResult, type SpaceVolumeCapacity, type SettingsStatus } from './desktop'
 import { formatCount, formatPercent, t } from './localization'
 import { layoutSpaceItems } from './space-treemap'
 import { moveMenuFocus, useFileMenu } from './file-menu'
@@ -32,6 +32,7 @@ const emit = defineEmits<{
   refreshCapacities: []
   action: [type: FileAction, key: string]
   commandError: [message: string]
+  discoverCommands: [commands: ExplorerCommands]
   exclude: [item: SpaceEntry]
   restore: [item?: SpaceExclusion]
   details: [requestId: number, directoryIds: string[], manualDirectoryIds: string[], branchIds: string[]]
@@ -57,7 +58,7 @@ const tileMenu = ref<HTMLDivElement>()
 const exclusionPanel = ref<HTMLDivElement>()
 const menuItem = ref<SpaceEntry>()
 const { label, commands, iconColumn, appIcon, commandIcons, load, finish, showProperties } =
-  useFileMenu(message => emit('commandError', message))
+  useFileMenu(message => emit('commandError', message), items => emit('discoverCommands', items))
 const address = ref('')
 const addressEdited = ref(false)
 const width = ref(0)

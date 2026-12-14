@@ -58,12 +58,26 @@ const spaceError = ref('')
 const spacePathPending = ref(false)
 const spacePathError = ref('')
 const showingSettings = ref(false)
-const keepSettingsDraft = ref(false)
 const settingsPanel = ref<InstanceType<typeof Settings>>()
-const settingsStatus = shallowRef<SettingsStatus>()
+const appliedSettings = shallowRef<SettingsStatus>()
 const settingsTab = ref<SettingsTab>('general')
-const settingsPending = ref(false)
+const settingsQueue = shallowRef<SettingsRequest[]>([])
+const settingsPending = computed(() => settingsQueue.value.length > 0)
 const settingsError = ref('')
+// 后端按提交顺序返回配置。旧请求的回复不能把仍在排队的勾选或数字改回去。
+const settingsStatus = computed(() => {
+  const actual = appliedSettings.value
+  if (!actual || !settingsPending.value) return actual
+  const visible = { ...actual }
+  for (const request of settingsQueue.value) {
+    if (request.type !== 'applySettings') continue
+    const { type, growth, explorerCommands, ...changes } = request
+    Object.assign(visible, changes)
+    if (growth) visible.growth = { ...visible.growth, ...growth }
+    if (explorerCommands) visible.explorerCommands = { ...visible.explorerCommands, ...explorerCommands }
+  }
+  return visible
+})
 let requestId = Date.now()
 let spaceRequestId = requestId
 let spaceCapacityRequestId = 0
@@ -178,9 +192,15 @@ function receive(message: DesktopMessage) {
       break
     }
     case 'settingsStatus':
-      settingsStatus.value = message
+      if (message.busy) break
+      appliedSettings.value = message
       setLanguage(message.effectiveLanguage)
-      settingsPending.value = message.busy
+      settingsQueue.value = settingsQueue.value.slice(1)
+      // 同一批修改中，后续成功的回复不能盖掉前一项的失败原因。
+      if (message.error) {
+        settingsError.value = message.error
+        if (!showingSettings.value && connected.value) showFeedback(message.error, true)
+      }
       if (indexStatus.value) indexStatus.value = { ...indexStatus.value, skipExitIndexSave: message.skipExitIndexSave }
       break
     case 'spaceAnalysis':
@@ -212,8 +232,8 @@ function receive(message: DesktopMessage) {
         resetFileTypeIconRequest()
         saving.value = undefined
         preferencePending.value = false
-        settingsStatus.value = undefined
-        settingsPending.value = false
+        appliedSettings.value = undefined
+        settingsQueue.value = []
         connected.value = false
         pending.value = false
         extensionsPending.value = false
@@ -246,7 +266,7 @@ function receive(message: DesktopMessage) {
       break
     case 'exitSavePreference':
       if (indexStatus.value) indexStatus.value = { ...indexStatus.value, skipExitIndexSave: message.skipExitIndexSave }
-      if (settingsStatus.value) settingsStatus.value = { ...settingsStatus.value, skipExitIndexSave: message.skipExitIndexSave }
+      if (appliedSettings.value) appliedSettings.value = { ...appliedSettings.value, skipExitIndexSave: message.skipExitIndexSave }
       preferencePending.value = false
       if (message.error) showFeedback(message.error, true)
       break
@@ -270,7 +290,6 @@ async function connect() {
     connected.value = true
     query()
     if (showingAdvanced.value) loadExtensions()
-    if (showingSettings.value) requestSettings({ type: 'getSettings' })
   } catch (error) {
     fatal.value ||= String(error)
     connected.value = false
@@ -405,13 +424,12 @@ function openSettings(tab: SettingsTab = 'general') {
   if (document.activeElement instanceof HTMLElement) focusBeforeSettings = document.activeElement
   settingsTab.value = tab
   showingSettings.value = true
-  requestSettings({ type: 'getSettings' })
   void nextTick(() => settingsPanel.value?.focusBack())
 }
 
 function closeSettings() {
+  settingsPanel.value?.commitNumber()
   showingSettings.value = false
-  keepSettingsDraft.value = false
   const previous = focusBeforeSettings
   focusBeforeSettings = undefined
   void nextTick(() => {
@@ -423,8 +441,7 @@ function closeSettings() {
 async function activateSearch() {
   if (fileOperationPending || saving.value || showingSpace.value || showingAdvanced.value) return
   if (showingSettings.value) {
-    // 重新进入前台时保留设置组件，未应用的表单值仍可继续编辑。
-    keepSettingsDraft.value = true
+    settingsPanel.value?.commitNumber()
     showingSettings.value = false
     focusBeforeSettings = undefined
   }
@@ -433,13 +450,17 @@ async function activateSearch() {
 }
 
 function requestSettings(request: SettingsRequest) {
-  if (!connected.value || saving.value || settingsPending.value
-      || (preferencePending.value && request.type !== 'getSettings')) return
+  if (!connected.value || saving.value || !settingsStatus.value) return
   settingsError.value = ''
-  settingsPending.value = true
-  void sendRequest(request).catch(error => {
-    settingsPending.value = false
+  settingsQueue.value = [...settingsQueue.value, request]
+  // 后端按整组校验历史配置。使用刚刚合并的值，同一轮输入内无需等待子组件重新渲染。
+  const message = request.type === 'applySettings'
+    ? { ...request, growth: request.growth ? settingsStatus.value.growth : undefined }
+    : request
+  void sendRequest(message).catch(error => {
+    settingsQueue.value = settingsQueue.value.filter(item => item !== request)
     settingsError.value = String(error)
+    if (!showingSettings.value) showFeedback(settingsError.value, true)
   })
 }
 
@@ -657,6 +678,7 @@ onBeforeUnmount(() => {
         :sort="sort" :descending="descending" :pending="pending" :empty-message="emptyMessage"
         :index-file-size="indexFileSize" :index-modified-time="indexModifiedTime"
         :settings="settingsStatus" @command-error="showFeedback($event, true)"
+        @discover-commands="requestSettings({ type: 'applySettings', explorerCommands: $event })"
         :rename-file="renameSearchResult" @sort="sortBy" @action="fileAction" @drag="startFileDrag"
         @delete="deleteSearchResults" @clipboard="copySearchResults">
         <div v-if="fatal" class="startup-error" role="alert">
@@ -701,6 +723,7 @@ onBeforeUnmount(() => {
         :capacities="spaceCapacities" :settings="settingsStatus" @refresh-capacities="refreshSpaceCapacities"
         :index-status="indexStatus" @view="viewSpace" @path="viewSpace(spaceRoot, '', $event)" @close="closeSpace"
         @settings="openSettings('space')"
+        @discover-commands="requestSettings({ type: 'applySettings', explorerCommands: $event })"
         @command-error="showFeedback($event, true)"
         @details="requestSpaceDetails"
         @action="(type, key) => sendAction({ type, key })" @exclude="excludeSpaceItem" @restore="restoreSpaceItems" />
@@ -710,7 +733,7 @@ onBeforeUnmount(() => {
       :index-ready="!!indexStatus?.volumesReady"
       :index-creation-time="indexCreationTime" :index-modified-time="indexModifiedTime" :index-file-size="indexFileSize"
       @apply="applyAdvancedSearch" @close="closeAdvancedSearch" @retry="loadExtensions" />
-    <Settings v-if="showingSettings || keepSettingsDraft" v-show="showingSettings" ref="settingsPanel"
+    <Settings v-if="showingSettings" ref="settingsPanel"
       v-model:tab="settingsTab" :inert="!!saving" :status="settingsStatus" :pending="settingsPending || preferencePending"
       :connected="connected" :error="fatal || settingsError" @close="closeSettings" @request="requestSettings" />
     <div v-if="!saving && (notice || actionError)" class="operation-feedback" :class="{ error: actionError }" :role="actionError ? 'alert' : 'status'">
