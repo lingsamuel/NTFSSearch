@@ -106,7 +106,7 @@ public sealed partial class SearchIndex
                         int id = first + BitOperations.TrailingZeroCount(candidates);
                         candidates &= candidates - 1;
                         ref readonly var record = ref Records[id];
-                        if (filter is not null && !filter.Matches(this, id)) continue;
+                        if (filter is not null && !filter.Matches(this, id, scratch)) continue;
                         bool matches = true;
                         for (int t = startTerm; t < terms.Length; t++)
                         {

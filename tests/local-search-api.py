@@ -67,6 +67,32 @@ def call_tool(port, name="search_files", *, error=None, **arguments):
     return result["structuredContent"]
 
 
+def check_mcp_paths(port):
+    path = r"C:\演示\目录000\文件 report 000003.json"
+    windows = call_tool(port, text=f'"{path}"')
+    assert windows["total"] == 1 and windows["rows"][0]["fullPath"] == path, windows
+    forward = path.replace("\\", "/")
+    assert call_tool(port, text=f'"{forward}"') == windows
+    assert call_tool(port, text=f'"/mnt/c/{forward[3:]}"') == windows
+    assert call_tool(port, text='000003 "/mnt/C/演示/目录000/文件 report"', matchPath=False) == windows
+    assert call_tool(port, text="/mnt/c", limit=0)["total"] == 1000
+    assert call_tool(port, text="/mnt/d/", limit=0)["total"] == 0
+    assert request(port, "search", dict(text="/mnt/c/演示", limit=0))["total"] == 0
+
+
+def check_mcp_exact_name(port):
+    name = "文件 REPORT 000003.json"
+    exact = call_tool(port, exactName=name)
+    assert exact["total"] == 1 and exact["rows"][0]["fullPath"] == r"C:\演示\目录000\文件 report 000003.json", exact
+    assert call_tool(port, text="/mnt/c/演示", exactName=name, extensions=["JSON"]) == exact
+    assert call_tool(port, text="目录001", exactName=name, limit=0)["total"] == 0
+    assert call_tool(port, exactName="report 000003.json")["total"] == 0
+    assert call_tool(port, text='"report 000003.json"') == exact
+    folder = call_tool(port, exactName="深层1", kind="directory")
+    assert folder["total"] == 1 and folder["rows"][0]["isDirectory"], folder
+    assert call_tool(port, exactName="深层1", kind="file")["total"] == 0
+
+
 def check_mcp(port, status, filters):
     hello = mcp(port, "initialize", dict(protocolVersion="2025-11-25", capabilities={},
                 clientInfo=dict(name="local-search-test", version="1.0")))
@@ -74,6 +100,10 @@ def check_mcp(port, status, filters):
     mcp(port, "notifications/initialized", {})
     tools = mcp(port, "tools/list", {}, origin=f"http://127.0.0.1:{port}")["tools"]
     assert {tool["name"] for tool in tools} == {"search_files", "get_index_status"}, tools
+    guidance = hello.get("instructions", "")
+    assert 0 < len(guidance) <= 512 and all(tool["name"] in guidance for tool in tools), hello
+    search = next(tool for tool in tools if tool["name"] == "search_files")
+    assert "exactName" in search["inputSchema"]["properties"] and "exactName" in guidance, search
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"] and tool["outputSchema"]["type"] == "object", tool
     try:
@@ -90,6 +120,8 @@ def check_mcp(port, status, filters):
     assert first["total"] == 1000 and first["limit"] == len(first["rows"]) == 20
     assert call_tool(port, kind="directory")["total"] == 5
     assert call_tool(port, kind="file", extensions=[""])["total"] == 0
+    check_mcp_paths(port)
+    check_mcp_exact_name(port)
 
     # 先取得完整排序再按后缀选出期望页，能发现先分页后过滤造成的漏报。
     order = dict(sort="size", descending=True)

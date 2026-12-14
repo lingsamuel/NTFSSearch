@@ -23,7 +23,7 @@ internal sealed class SearchQuery
     internal HashSet<string>? Extensions { get; }
 
     internal SearchQuery(string text, bool matchPath, SearchFilter? filter, SortField sort, int offset, int limit,
-        CancellationToken token)
+        CancellationToken token, bool allowWslPaths = false)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
@@ -34,7 +34,7 @@ internal sealed class SearchQuery
         filter?.Validate();
         Filter = filter?.IsEmpty == true ? null : filter;
         this.matchPath = matchPath;
-        Terms = Parse(text);
+        Terms = Parse(text, allowWslPaths);
         if (Terms.Length > MaxQueryTerms) throw new SearchQueryLimitException(MaxQueryTerms, countsCharacters: false);
         Extensions = Filter?.CreateExtensionSet();
         // 后缀按集合比较，不能用调用方可修改的数组引用判断两次查询是否相同。
@@ -129,7 +129,8 @@ internal sealed class SearchQuery
             range => scan(range.Item1, range.Item2));
     }
 
-    public static string[] Parse(string text)
+    /// <summary>按引号边界拆词。仅在调用方允许时识别词首的 WSL 盘符，避免改写普通的 Windows 路径片段。</summary>
+    public static string[] Parse(string text, bool allowWslPaths = false)
     {
         var terms = new List<string>();
         var buffer = new StringBuilder();
@@ -137,14 +138,25 @@ internal sealed class SearchQuery
         foreach (char c in text)
         {
             if (c == '"') { quoted = !quoted; continue; }
-            if (!quoted && char.IsWhiteSpace(c))
-            {
-                if (buffer.Length > 0) { terms.Add(buffer.ToString()); buffer.Clear(); }
-            }
-            else buffer.Append(c == '/' ? '\\' : c);
+            if (!quoted && char.IsWhiteSpace(c)) AddTerm();
+            else buffer.Append(c);
         }
-        if (buffer.Length > 0) terms.Add(buffer.ToString());
+        AddTerm();
         return terms.ToArray();
+
+        void AddTerm()
+        {
+            if (buffer.Length == 0) return;
+            string term = buffer.ToString();
+            buffer.Clear();
+            // 在统一分隔符前识别 /mnt/，保留 \mnt\ 开头的原生路径。
+            const string mountRoot = "/mnt/";
+            if (allowWslPaths && term.StartsWith(mountRoot, StringComparison.Ordinal)
+                && term.AsSpan(mountRoot.Length) is [var drive, .. var path] && char.IsAsciiLetter(drive)
+                && (path.IsEmpty || path[0] == '/'))
+                term = $"{char.ToUpperInvariant(drive)}:{(path.IsEmpty ? "/" : path)}";
+            terms.Add(term.Replace('/', '\\'));
+        }
     }
 
     // 仅用于已选入结果页的路径。UTF-16 的起止位置以完整路径为基准，结束位置不包含在范围内。

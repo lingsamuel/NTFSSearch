@@ -247,16 +247,16 @@ public sealed class SearchCatalog
         => Search(text, sort, descending, matchPath, offset, limit, cancellationToken, filter, includeDirectorySizes, desktop: true);
 
     internal SearchResult SearchHttp(string text, SortField sort, bool descending, bool matchPath, int offset, int limit,
-        CancellationToken cancellationToken, SearchFilter filter, Action beforeColdSort)
+        CancellationToken cancellationToken, SearchFilter filter, Action beforeColdSort, bool allowWslPaths = false)
         => Search(text, sort, descending, matchPath, offset, limit, cancellationToken, filter,
-            includeDirectorySizes: false, desktop: false, beforeColdSort);
+            includeDirectorySizes: false, desktop: false, beforeColdSort, allowWslPaths);
 
     private SearchResult Search(string text, SortField sort, bool descending, bool matchPath, int offset, int limit,
         CancellationToken cancellationToken, SearchFilter? filter, bool includeDirectorySizes, bool desktop,
-        Action? beforeColdSort = null)
+        Action? beforeColdSort = null, bool allowWslPaths = false)
     {
         var timer = Stopwatch.StartNew();
-        var search = new SearchQuery(text, matchPath, filter, sort, offset, limit, cancellationToken);
+        var search = new SearchQuery(text, matchPath, filter, sort, offset, limit, cancellationToken, allowWslPaths);
         Dictionary<IndexRecord[], DesktopMatches>? previous = null;
         var cursors = new List<Cursor>();
         var queries = new List<PreparedSearch>();

@@ -20,7 +20,7 @@ internal sealed class LocalSearchQueries(SearchHost host, IHostApplicationLifeti
     /// <summary>取得名额后再读取请求，让慢速 HTTP 请求也受查询时限和并发数约束。</summary>
     internal async ValueTask<(LocalSearchRequest Query, SearchResult Result)> SearchAsync(
         Func<CancellationToken, ValueTask<LocalSearchRequest?>> readQuery, CancellationToken token,
-        bool includeFiles = true, bool includeDirectories = true, string[]? extensions = null)
+        SearchFilter? nameFilter = null, bool allowWslPaths = false)
     {
         using var lease = searches.AttemptAcquire();
         if (!lease.IsAcquired)
@@ -55,12 +55,16 @@ internal sealed class LocalSearchQueries(SearchHost host, IHostApplicationLifeti
             if ((query.CreatedFrom is not null || query.CreatedBefore is not null)
                 && !metadata.HasFlag(IndexMetadata.CreationTime))
                 throw IndexSettingRequired("索引创建时间");
-            var filter = new SearchFilter(query.MinSizeBytes, query.MaxSizeBytes,
-                ParseUtcTicks(query.ModifiedFrom, "modifiedFrom"), ParseUtcTicks(query.ModifiedBefore, "modifiedBefore"),
-                ParseUtcTicks(query.CreatedFrom, "createdFrom"), ParseUtcTicks(query.CreatedBefore, "createdBefore"),
-                includeFiles, includeDirectories, extensions);
+            var filter = (nameFilter ?? new SearchFilter()) with
+            {
+                MinSizeBytes = query.MinSizeBytes, MaxSizeBytes = query.MaxSizeBytes,
+                ModifiedFromUtcTicks = ParseUtcTicks(query.ModifiedFrom, "modifiedFrom"),
+                ModifiedBeforeUtcTicks = ParseUtcTicks(query.ModifiedBefore, "modifiedBefore"),
+                CreatedFromUtcTicks = ParseUtcTicks(query.CreatedFrom, "createdFrom"),
+                CreatedBeforeUtcTicks = ParseUtcTicks(query.CreatedBefore, "createdBefore")
+            };
             var result = host.Catalog.SearchHttp(query.Text ?? "", sort, query.Descending, query.MatchPath,
-                query.Offset, query.Limit, deadline.Token, filter, AllowColdQuery);
+                query.Offset, query.Limit, deadline.Token, filter, AllowColdQuery, allowWslPaths);
             deadline.Token.ThrowIfCancellationRequested();
             return (query, result);
         }

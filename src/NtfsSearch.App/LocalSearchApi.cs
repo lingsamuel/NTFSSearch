@@ -30,8 +30,9 @@ internal sealed class LocalSearchApi(WebApplication application) : IAsyncDisposa
         builder.Services.AddSingleton(host);
         builder.Services.AddSingleton<LocalSearchQueries>();
         // SDK 还会把结构化结果序列化成兼容文本，保留中文路径可减少模型读到的转义字符。
-        builder.Services.AddMcpServer().WithHttpTransport().WithTools<LocalSearchMcp>(
-            new JsonSerializerOptions(JsonSerializerOptions.Web) { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) });
+        builder.Services.AddMcpServer(options => options.ServerInstructions = LocalSearchMcp.Instructions)
+            .WithHttpTransport().WithTools<LocalSearchMcp>(
+                new JsonSerializerOptions(JsonSerializerOptions.Web) { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) });
 
         var app = builder.Build();
         app.UseHostFiltering();

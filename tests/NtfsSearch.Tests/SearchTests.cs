@@ -161,6 +161,15 @@ public class SearchTests
         }
     }
 
+    [Fact]
+    public void WslDriveRootsAreRecognizedOnlyAtTheBeginningOfAQueryTerm()
+    {
+        const string text = @"""/mnt/d/My Files"" /mnt/C C:/mnt/c/local ""/folder /mnt/c/local"" /mnt/copy \mnt\d\x";
+        Assert.Equal(new[] { @"D:\My Files", @"C:\", @"C:\mnt\c\local", @"\folder \mnt\c\local", @"\mnt\copy", @"\mnt\d\x" },
+            SearchQuery.Parse(text, allowWslPaths: true));
+        Assert.Equal(new[] { @"\mnt\c\local" }, SearchQuery.Parse("/mnt/c/local"));
+    }
+
     [Theory]
     [InlineData(@"C:\HELLO\hello-other-world.txt", "hello-other-world.txt", "HELLO world", true, "HELLO|hello|world")]
     [InlineData(@"C:\HELLO\hello-other-world.txt", "hello-other-world.txt", "HELLO world", false, "hello|world")]
@@ -257,6 +266,31 @@ public class SearchTests
         Assert.Equal(2, page.TotalCount);
         Assert.Equal(@"C:\report-a", Assert.Single(page.Rows).FullPath);
         Assert.Equal(3, catalog.Search("", filter: filter, limit: 0).TotalCount);
+    }
+
+    [Fact]
+    public void ExactNameFiltersBeforeCountingAndPagingAcrossVolumes()
+    {
+        var first = new IndexBuilder();
+        first.Add(@"C:\", "myexplorer.exe", 1);
+        first.Add(@"C:\", "explorer.exe.bak", 2);
+        first.Add(@"C:\explorer.exe\", "other.exe", 3);
+        first.Add(@"C:\Windows\", "explorer.exe", 4);
+        var second = new IndexBuilder();
+        second.Add(@"D:\", "EXPLORER.EXE", 5);
+        second.Add(@"D:\tools\", "Explorer.exe", isDirectory: true);
+        var catalog = new SearchCatalog();
+        catalog.Publish("first", first.Build());
+        catalog.Publish("second", second.Build());
+
+        var filter = new SearchFilter(ExactName: "Explorer.exe");
+        Assert.Equal(3, catalog.Search("", filter: filter, limit: 0).TotalCount);
+        var page = catalog.Search("", SortField.Size, offset: 1, limit: 1, filter: filter with { IncludeDirectories = false });
+        Assert.Equal(2, page.TotalCount);
+        Assert.Equal(@"D:\EXPLORER.EXE", Assert.Single(page.Rows).FullPath);
+        Assert.Equal(@"C:\Windows\explorer.exe", Assert.Single(catalog.Search("Windows", filter: filter).Rows).FullPath);
+        Assert.Equal(0, catalog.Search("Windows", filter: filter with { MinSizeBytes = 5 }).TotalCount);
+        Assert.Equal("报告 ÄÖ.txt", Assert.Single(Sample().Search("", filter: new(ExactName: "报告 äö.TXT")).Rows).Name);
     }
 
     [Fact]
